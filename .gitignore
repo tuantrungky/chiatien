@@ -2,6 +2,7 @@
 node_modules/
 dist/
 *.tsbuildinfo
+docs/reference/
 
 # Local environment secrets (giữ lại .env.example)
 .env

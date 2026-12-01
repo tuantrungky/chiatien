@@ -45,6 +45,7 @@ export function MonthlyContributionsModal({
       return contributions.map((c) => ({
         ...c,
         contribution_timing: c.contribution_timing || ('PREV_MONTH' as const),
+        settlement_mode: c.settlement_mode || ('DEDUCT_NEXT_BILL' as const),
       }));
     }
     const first = mainMembers[0] || activeMembers[0];
@@ -58,6 +59,7 @@ export function MonthlyContributionsModal({
             unit_price: 250000,
             amount: 250000,
             contribution_timing: 'PREV_MONTH' as const,
+            settlement_mode: 'DEDUCT_NEXT_BILL' as const,
             note: '',
           },
         ]
@@ -78,6 +80,7 @@ export function MonthlyContributionsModal({
         unit_price: 250000,
         amount: 250000,
         contribution_timing: 'PREV_MONTH',
+        settlement_mode: 'DEDUCT_NEXT_BILL',
         note: '',
       },
     ]);
@@ -178,36 +181,79 @@ export function MonthlyContributionsModal({
                   onClick={() =>
                     setContribDrafts((prev) =>
                       prev.map((it, i) =>
-                        i === idx ? { ...it, contribution_timing: 'PREV_MONTH' } : it
+                        i === idx ? { ...it, settlement_mode: 'DEDUCT_NEXT_BILL' } : it
                       )
                     )
                   }
                   className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
-                    (c.contribution_timing || 'PREV_MONTH') === 'PREV_MONTH'
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                    (c.settlement_mode || 'DEDUCT_NEXT_BILL') === 'DEDUCT_NEXT_BILL'
+                      ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
                       : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  Góp tháng trước (trừ T.sau)
+                  Trừ hóa đơn tháng sau
                 </button>
                 <button
                   type="button"
                   onClick={() =>
                     setContribDrafts((prev) =>
                       prev.map((it, i) =>
-                        i === idx ? { ...it, contribution_timing: 'START_OF_MONTH' } : it
+                        i === idx ? { ...it, settlement_mode: 'PAID_FROM_FUND' } : it
                       )
                     )
                   }
                   className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
-                    c.contribution_timing === 'START_OF_MONTH'
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                    c.settlement_mode === 'PAID_FROM_FUND'
+                      ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
                       : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  Góp đầu tháng (+tiền sân)
+                  Đã hoàn tiền từ Quỹ
                 </button>
               </div>
+
+              {c.settlement_mode === 'PAID_FROM_FUND' ? (
+                <p className="text-[10px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                  Sẽ trừ thẳng vào Quỹ tháng này và không tự hiện để trừ lại ở tháng sau.
+                </p>
+              ) : (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setContribDrafts((prev) =>
+                        prev.map((it, i) =>
+                          i === idx ? { ...it, contribution_timing: 'PREV_MONTH' } : it
+                        )
+                      )
+                    }
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                      (c.contribution_timing || 'PREV_MONTH') === 'PREV_MONTH'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    Góp tháng trước (trừ T.sau)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setContribDrafts((prev) =>
+                        prev.map((it, i) =>
+                          i === idx ? { ...it, contribution_timing: 'START_OF_MONTH' } : it
+                        )
+                      )
+                    }
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                      c.contribution_timing === 'START_OF_MONTH'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    Góp đầu tháng (+tiền sân)
+                  </button>
+                </div>
+              )}
 
               <div className="grid grid-cols-3 gap-2">
                 <div>

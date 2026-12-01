@@ -7,7 +7,7 @@
  * - Hỗ trợ ghi đè tay từng ô (courtOverride, shuttleOverride, totalOverride)
  */
 
-import type { BadmintonCostDetail, CourtLineItem } from '../types';
+import type { BadmintonCostDetail, CourtLineItem, ShuttleSource } from '../types';
 
 export interface CalculateBadmintonCostInput {
   courtLines: CourtLineItem[];
@@ -20,6 +20,7 @@ export interface CalculateBadmintonCostInput {
   manualShuttleAmount?: number;
   totalOverride?: boolean;
   manualTotalAmount?: number;
+  shuttleSource?: ShuttleSource;
 }
 
 export interface BadmintonCostResult {
@@ -98,6 +99,7 @@ export function calculateBadmintonCost(input: CalculateBadmintonCostInput): Badm
       courtOverride,
       shuttleOverride,
       totalOverride,
+      ...(input.shuttleSource ? { shuttleSource: input.shuttleSource } : {}),
     },
   };
 }

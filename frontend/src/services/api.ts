@@ -25,6 +25,7 @@ import type {
   ParseBillAIResponse,
   PeriodType,
   SaveMonthlyContributionsPayload,
+  SaveMonthlyFundTransactionsPayload,
   ScheduleData,
   SeparatedDebtsData,
   Session,
@@ -220,6 +221,13 @@ export async function saveMonthlyContributions(
   payload: SaveMonthlyContributionsPayload
 ): Promise<MonthlyBillData> {
   return (await resolveProvider()).saveMonthlyContributions(idToken, payload);
+}
+
+export async function saveMonthlyFundTransactions(
+  idToken: string,
+  payload: SaveMonthlyFundTransactionsPayload
+): Promise<MonthlyBillData> {
+  return (await resolveProvider()).saveMonthlyFundTransactions(idToken, payload);
 }
 
 export async function markDuePaid(

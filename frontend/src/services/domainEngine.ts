@@ -8,6 +8,7 @@ import type {
   AllDataResponse,
   Attendance,
   CloseMonthPayload,
+  ClubFundTransaction,
   ConfirmPaymentPayload,
   ConfirmPaymentResponse,
   CreateSessionPayload,
@@ -15,6 +16,8 @@ import type {
   DashboardData,
   Editor,
   EditorRole,
+  FundTransactionCategory,
+  FundTransactionType,
   GenerateSchedulePayload,
   GuestStatItem,
   GuestStatsData,
@@ -29,6 +32,7 @@ import type {
   MonthlyDue,
   PeriodType,
   SaveMonthlyContributionsPayload,
+  SaveMonthlyFundTransactionsPayload,
   ScheduleData,
   ScheduleDay,
   SeparatedDebtsData,
@@ -40,6 +44,7 @@ import type {
   SettingsMap,
   Settlement,
   ShuttleContributionItem,
+  ShuttleContributionSettlementMode,
   ShuttleContributionTiming,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
@@ -149,6 +154,15 @@ export function normalizeContributionsList(
         : rawTiming === 'START_OF_MONTH'
         ? 'START_OF_MONTH'
         : defaultTiming;
+    const rawSettlementMode = String(it.settlement_mode ?? it.settlementMode ?? '')
+      .trim()
+      .toUpperCase();
+    const settlementMode: ShuttleContributionSettlementMode | undefined =
+      rawSettlementMode === 'PAID_FROM_FUND'
+        ? 'PAID_FROM_FUND'
+        : rawSettlementMode === 'DEDUCT_NEXT_BILL'
+        ? 'DEDUCT_NEXT_BILL'
+        : undefined;
     out.push({
       id: String(it.id || `${generateEntityId('CNT', String(idx))}`),
       member_id: mId,
@@ -157,11 +171,51 @@ export function normalizeContributionsList(
       unit_price: unitPrice,
       amount,
       ...(timing ? { contribution_timing: timing } : {}),
+      ...(settlementMode ? { settlement_mode: settlementMode } : {}),
       note: String(it.note || '').trim(),
       created_at: String(it.created_at || now),
     });
   });
   return out;
+}
+
+const VALID_FUND_CATEGORIES = new Set<FundTransactionCategory>([
+  'GIFT_EVENT',
+  'INTERCLUB',
+  'SHUTTLE_REFUND',
+  'OVERTIME_PAID',
+  'CUSTOM_MEMBER',
+  'OTHER',
+]);
+
+export function normalizeFundTransactionsList(
+  rawList: unknown,
+  targetMonth: string,
+  now = nowIsoVN()
+): ClubFundTransaction[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: ClubFundTransaction[] = [];
+  rawList.forEach((rawIt, idx) => {
+    const it = (rawIt || {}) as Record<string, unknown>;
+    const amount = Math.max(0, Math.round(Number(it.amount) || 0));
+    if (amount <= 0) return;
+    const rawType = String(it.type || '').trim().toUpperCase();
+    const type: FundTransactionType = rawType === 'INCOME' ? 'INCOME' : 'EXPENSE';
+    const rawCat = String(it.category || '').trim().toUpperCase() as FundTransactionCategory;
+    const category: FundTransactionCategory = VALID_FUND_CATEGORIES.has(rawCat) ? rawCat : 'OTHER';
+    const dateRaw = String(it.date || '').trim();
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : `${targetMonth}-01`;
+    out.push({
+      id: String(it.id || generateEntityId('FND', String(idx))),
+      date,
+      type,
+      category,
+      amount,
+      note: String(it.note || '').trim(),
+      created_at: String(it.created_at || now),
+    });
+  });
+  return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 export function buildSettingsMapFromRows(rows: SettingRow[]): SettingsMap {
@@ -234,7 +288,19 @@ function toPublicMemberRecord(m: Member, hasEmail?: boolean): Member {
 }
 
 function stripTransientMonthlyBillFields(bill: MonthlyBill): MonthlyBill {
-  const { logged_sessions_cost: _lsc, is_projected_cost: _ipc, ...clean } = bill;
+  const {
+    logged_sessions_cost: _lsc,
+    is_projected_cost: _ipc,
+    club_fund_shuttle_income: _cfsi,
+    fund_income_total: _fit,
+    fund_expense_total: _fet,
+    fund_transactions_net: _ftn,
+    paid_from_fund_contribs_total: _pffc,
+    collected_main_total: _cmt,
+    unpaid_main_total: _umt,
+    cash_balance: _cb,
+    ...clean
+  } = bill;
   return clean;
 }
 
@@ -399,6 +465,26 @@ export function buildMonthlyBillData(
     .sort((a, b) => b.date.localeCompare(a.date));
   const sessionsCost = sessionsInMonth.reduce((sum, s) => sum + (Number(s.total_amount) || 0), 0);
 
+  let clubFundShuttleIncome = 0;
+  for (const s of dataset.sessions) {
+    if (s.type !== 'BADMINTON' || s.billing_mode !== 'AD_HOC' || s.date.slice(0, 7) !== targetMonth) {
+      continue;
+    }
+    if (s.cost_detail) {
+      try {
+        const parsed = JSON.parse(s.cost_detail) as { shuttleSource?: string };
+        if (parsed?.shuttleSource === 'CLUB_FUND' && (Number(s.shuttle_amount) || 0) > 0) {
+          clubFundShuttleIncome += Math.min(
+            Math.max(0, Math.round(Number(s.shuttle_amount) || 0)),
+            Math.max(0, Math.round(Number(s.total_amount) || 0))
+          );
+        }
+      } catch {
+        // ignore invalid cost_detail
+      }
+    }
+  }
+
   let paidCount = 0;
   let paidAmount = 0;
   let unpaidAmount = 0;
@@ -445,7 +531,7 @@ export function buildMonthlyBillData(
   const actualCost =
     actualCostOverride !== null
       ? actualCostOverride
-      : isProjectedCost
+      : estimate > 0
         ? estimate
         : sessionsCost;
 
@@ -480,9 +566,54 @@ export function buildMonthlyBillData(
     parsedBillDetail.refundCreditsTotal !== undefined
       ? Math.max(0, Math.round(Number(parsedBillDetail.refundCreditsTotal) || 0))
       : refundCredits.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+  const fundTransactions = normalizeFundTransactionsList(
+    parsedBillDetail.fundTransactions,
+    targetMonth
+  );
+  let fundIncomeTotal = 0;
+  let fundExpenseTotal = 0;
+  for (const tx of fundTransactions) {
+    if (tx.type === 'INCOME') fundIncomeTotal += tx.amount;
+    else fundExpenseTotal += tx.amount;
+  }
+  const fundTransactionsNet = fundIncomeTotal - fundExpenseTotal;
+
+  const contributions = normalizeContributionsList(
+    parseContributionsSafe(billRow?.shuttle_contributions),
+    membersMap
+  );
+  const paidFromFundContribsTotal = contributions
+    .filter((c) => c.settlement_mode === 'PAID_FROM_FUND')
+    .reduce((s, c) => s + (Number(c.amount) || 0), 0);
+
+  const duesRaw = dataset.monthly_dues.filter((d) => d.month === targetMonth);
+  let collectedMainTotal = 0;
+  let unpaidMainTotal = 0;
+  for (const d of duesRaw) {
+    const amt = Math.max(0, Math.round(Number(d.amount) || 0));
+    if (d.is_paid) collectedMainTotal += amt;
+    else unpaidMainTotal += amt;
+  }
+
   const carryOut = hasCarryOutOverride
     ? Math.round(Number(parsedBillDetail.carryOutOverride))
-    : carryIn + billedTotal + paidAmount - actualCost - refundCreditsTotal;
+    : carryIn +
+      billedTotal +
+      paidAmount +
+      clubFundShuttleIncome +
+      fundTransactionsNet -
+      actualCost -
+      refundCreditsTotal -
+      paidFromFundContribsTotal;
+  const cashBalance =
+    carryIn +
+    collectedMainTotal +
+    paidAmount +
+    clubFundShuttleIncome +
+    fundTransactionsNet -
+    actualCost -
+    refundCreditsTotal -
+    paidFromFundContribsTotal;
 
   const bill: MonthlyBill = {
     month: targetMonth,
@@ -512,9 +643,16 @@ export function buildMonthlyBillData(
     applied_credits_total: billRow?.applied_credits_total ?? 0,
     refund_credits_total: refundCreditsTotal,
     carry_over_credits: billRow?.carry_over_credits ?? '[]',
+    club_fund_shuttle_income: clubFundShuttleIncome,
+    fund_income_total: fundIncomeTotal,
+    fund_expense_total: fundExpenseTotal,
+    fund_transactions_net: fundTransactionsNet,
+    paid_from_fund_contribs_total: paidFromFundContribsTotal,
+    collected_main_total: collectedMainTotal,
+    unpaid_main_total: unpaidMainTotal,
+    cash_balance: cashBalance,
   };
 
-  const duesRaw = dataset.monthly_dues.filter((d) => d.month === targetMonth);
   const badmintonDues = buildBadmintonDues({
     monthlyDues: duesRaw.map((d) => ({ ...d, is_paid: false })),
     attendances: [],
@@ -538,6 +676,7 @@ export function buildMonthlyBillData(
       base_amount: d.base_amount ?? d.amount,
       credit_amount: d.credit_amount ?? 0,
       credit_note: d.credit_note || '',
+      is_new_member: Boolean(d.is_new_member),
       issued_at: d.issued_at || issuedAtRef,
       is_paid: d.is_paid,
       paid_at: d.paid_at,
@@ -580,6 +719,30 @@ export function buildMonthlyBillData(
     }
   }
 
+  let prevOvertimePaidFromFund = 0;
+  if (prevRow?.bill_detail) {
+    try {
+      const prevParsed = JSON.parse(prevRow.bill_detail) as MonthlyBillDetail;
+      const prevTxs = normalizeFundTransactionsList(prevParsed?.fundTransactions, prevMonth);
+      for (const tx of prevTxs) {
+        if (tx.type === 'EXPENSE' && tx.category === 'OVERTIME_PAID') {
+          prevOvertimePaidFromFund += tx.amount;
+        }
+      }
+    } catch {
+      // ignore invalid prev bill_detail
+    }
+  }
+  suggestedPrevOvertime = Math.max(0, suggestedPrevOvertime - prevOvertimePaidFromFund);
+
+  const prevMonthMemberIds = Array.from(
+    new Set(
+      dataset.monthly_dues
+        .filter((d) => d.month === prevMonth && d.member_id)
+        .map((d) => d.member_id)
+    )
+  );
+
   return {
     month: targetMonth,
     bill,
@@ -588,17 +751,15 @@ export function buildMonthlyBillData(
     guestIncomeDetail: { paidCount, paidAmount, unpaidAmount },
     suggestedEstimateFromSchedule: suggestedEstimate,
     suggestedPrevOvertime,
-    contributions: normalizeContributionsList(
-      parseContributionsSafe(billRow?.shuttle_contributions),
-      membersMap
-    ),
+    prevMonthMemberIds,
+    contributions,
     prevMonthContributions: [
       ...normalizeContributionsList(
         parseContributionsSafe(prevRow?.shuttle_contributions),
         membersMap,
         nowIsoVN(),
         'PREV_MONTH'
-      ),
+      ).filter((c) => c.settlement_mode !== 'PAID_FROM_FUND'),
       ...normalizeContributionsList(
         parseContributionsSafe(prevRow?.carry_over_credits),
         membersMap,
@@ -606,6 +767,7 @@ export function buildMonthlyBillData(
         'PREV_MONTH'
       ),
     ],
+    fundTransactions,
     refundCredits,
   };
 }
@@ -1275,6 +1437,25 @@ export function planCreateSession(
     payerId = split.primaryPayerId;
   }
 
+  const createCostDetailPayload =
+    sessionType === 'BADMINTON'
+      ? payload.costDetail
+        ? {
+            ...payload.costDetail,
+            ...(payload.shuttleSource ? { shuttleSource: payload.shuttleSource } : {}),
+          }
+        : payload.shuttleSource
+        ? {
+            courtLines: [],
+            shuttlePrice: 0,
+            courtOverride: false,
+            shuttleOverride: false,
+            totalOverride: false,
+            shuttleSource: payload.shuttleSource,
+          }
+        : null
+      : null;
+
   const resolvedPayerId =
     sessionType === 'BADMINTON' && billingMode !== 'AD_HOC' ? treasurerId || payerId : payerId;
   const session: Session = {
@@ -1296,7 +1477,7 @@ export function planCreateSession(
     shuttle_qty: sessionType === 'BADMINTON' ? Math.max(0, Math.round(Number(payload.shuttleQty) || 0)) : 0,
     shuttle_amount: sessionType === 'BADMINTON' ? Math.max(0, Math.round(Number(payload.shuttleAmount) || 0)) : 0,
     other_amount: sessionType === 'BADMINTON' ? Math.max(0, Math.round(Number(payload.otherAmount) || 0)) : 0,
-    cost_detail: sessionType === 'BADMINTON' && payload.costDetail ? JSON.stringify(payload.costDetail) : '',
+    cost_detail: createCostDetailPayload ? JSON.stringify(createCostDetailPayload) : '',
     venue_type: sessionType === 'DRINKING' ? payload.venueType || 'RESTAURANT' : '',
     plan_id: planId,
     billing_mode: billingMode,
@@ -1633,7 +1814,19 @@ export function planUpdateSession(
     cost_detail:
       sessionType === 'BADMINTON'
         ? payload.costDetail
-          ? JSON.stringify(payload.costDetail)
+          ? JSON.stringify({
+              ...payload.costDetail,
+              ...(payload.shuttleSource ? { shuttleSource: payload.shuttleSource } : {}),
+            })
+          : payload.shuttleSource
+          ? (() => {
+              try {
+                const prevParsed = oldSession.cost_detail ? JSON.parse(oldSession.cost_detail) : {};
+                return JSON.stringify({ ...prevParsed, shuttleSource: payload.shuttleSource });
+              } catch {
+                return oldSession.cost_detail;
+              }
+            })()
           : oldSession.cost_detail
         : '',
     venue_type: sessionType === 'DRINKING' ? payload.venueType || oldSession.venue_type || 'RESTAURANT' : '',
@@ -2493,6 +2686,15 @@ export function planIssueMonthlyBill(
     payload.estimate !== null &&
     String(payload.estimate).trim() !== '';
 
+  const memberIdSet = new Set(memberIds);
+  const newMemberIds = Array.from(
+    new Set(
+      (payload.newMemberIds || [])
+        .map((id) => String(id).trim())
+        .filter((id) => memberIdSet.has(id))
+    )
+  );
+
   const previewCalc = calculateDetailedMonthlyBill({
     courtFee,
     shuttleTubeQty,
@@ -2504,6 +2706,7 @@ export function planIssueMonthlyBill(
     manualVenueTotal: hasExplicitEstimate ? payload.estimate : undefined,
     carryIn,
     memberIds,
+    newMemberIds,
     appliedCredits,
     roundingUnit: dataset.settings.rounding_unit,
     actualCost: current.bill.actual_cost,
@@ -2511,6 +2714,15 @@ export function planIssueMonthlyBill(
   });
 
   const existingBill = dataset.monthly_bills.find((b) => b.month === targetMonth);
+  let existingParsedDetail: MonthlyBillDetail = {};
+  if (existingBill?.bill_detail) {
+    try {
+      const parsed = JSON.parse(existingBill.bill_detail);
+      if (parsed && typeof parsed === 'object') existingParsedDetail = parsed as MonthlyBillDetail;
+    } catch {
+      existingParsedDetail = {};
+    }
+  }
   const hasExistingOverride =
     existingBill &&
     existingBill.actual_cost_override !== null &&
@@ -2519,14 +2731,10 @@ export function planIssueMonthlyBill(
   const existingActualOverride = hasExistingOverride
     ? Number(existingBill.actual_cost_override)
     : null;
-  const nextIsProjected =
-    existingActualOverride === null &&
-    previewCalc.venueTotal > 0 &&
-    (current.bill.logged_sessions_cost ?? 0) < previewCalc.venueTotal;
   const nextActualCost =
     existingActualOverride !== null
       ? existingActualOverride
-      : nextIsProjected
+      : previewCalc.venueTotal > 0
         ? previewCalc.venueTotal
         : (current.bill.logged_sessions_cost ?? 0);
 
@@ -2541,6 +2749,7 @@ export function planIssueMonthlyBill(
     manualVenueTotal: hasExplicitEstimate ? payload.estimate : undefined,
     carryIn,
     memberIds,
+    newMemberIds,
     appliedCredits,
     roundingUnit: dataset.settings.rounding_unit,
     actualCost: nextActualCost,
@@ -2578,6 +2787,7 @@ export function planIssueMonthlyBill(
       base_amount: line.baseAmount,
       credit_amount: line.creditAmount,
       credit_note: creditNote,
+      is_new_member: line.isNewMember,
       issued_at: oldDue?.issued_at || todayDate,
       is_paid: isPaid,
       paid_at: isExactMatch ? oldPaid?.paid_at || now : line.netAmount === 0 ? now : '',
@@ -2604,6 +2814,16 @@ export function planIssueMonthlyBill(
     created_at: now,
   }));
 
+  const preservedFundTransactions = Array.isArray(payload.billDetail?.fundTransactions)
+    ? normalizeFundTransactionsList(payload.billDetail?.fundTransactions, targetMonth, now)
+    : normalizeFundTransactionsList(existingParsedDetail.fundTransactions, targetMonth, now);
+
+  const nextBillCarryOut =
+    detailed.carryOut +
+    (current.bill.club_fund_shuttle_income || 0) +
+    (current.bill.fund_transactions_net || 0) -
+    (current.bill.paid_from_fund_contribs_total || 0);
+
   const nextBill: MonthlyBill = {
     month: targetMonth,
     estimate: detailed.venueTotal,
@@ -2615,7 +2835,7 @@ export function planIssueMonthlyBill(
     actual_cost: detailed.actualCost,
     actual_cost_override: existingBill ? existingBill.actual_cost_override : null,
     guest_income: detailed.guestIncome,
-    carry_out: detailed.carryOut,
+    carry_out: nextBillCarryOut,
     status: 'OPEN',
     created_by: existingBill?.created_by || editorEmail,
     closed_at: '',
@@ -2630,6 +2850,10 @@ export function planIssueMonthlyBill(
       appliedCredits,
       startOfMonthCreditsTotal: detailed.startOfMonthCreditsTotal,
       prevMonthCreditsTotal: detailed.prevMonthCreditsTotal,
+      newMemberIds,
+      perNewMember: detailed.perNewMember,
+      perOldMember: detailed.perOldMember,
+      fundTransactions: preservedFundTransactions,
       refundCredits,
       refundCreditsTotal: detailed.refundCreditsTotal,
     }),
@@ -2768,6 +2992,62 @@ export function planSaveMonthlyContributions(
   return plan;
 }
 
+export function planSaveMonthlyFundTransactions(
+  dataset: ClubDataset,
+  payload: SaveMonthlyFundTransactionsPayload,
+  editorEmail: string
+): BatchMutationPlan<MonthlyBillData> {
+  const targetMonth = String(payload.month || getTodayDateStr().slice(0, 7)).trim();
+  if (!/^\d{4}-\d{2}$/.test(targetMonth)) {
+    throw new ApiClientError('BAD_REQUEST', 'month phải đúng định dạng YYYY-MM.', 400);
+  }
+  const now = nowIsoVN();
+  const normalized = normalizeFundTransactionsList(payload.transactions || [], targetMonth, now);
+
+  const existing = dataset.monthly_bills.find((b) => b.month === targetMonth);
+  const current = buildMonthlyBillData(dataset, targetMonth);
+  let parsedDetail: MonthlyBillDetail = {};
+  const rawDetail = existing?.bill_detail || current.bill.bill_detail;
+  if (rawDetail) {
+    try {
+      const parsed = JSON.parse(rawDetail);
+      if (parsed && typeof parsed === 'object') parsedDetail = parsed as MonthlyBillDetail;
+    } catch {
+      parsedDetail = {};
+    }
+  }
+  const nextDetailStr = JSON.stringify({
+    ...parsedDetail,
+    fundTransactions: normalized,
+  });
+
+  const nextBill: MonthlyBill = stripTransientMonthlyBillFields(
+    existing
+      ? {
+          ...existing,
+          bill_detail: nextDetailStr,
+          updated_at: now,
+        }
+      : {
+          ...current.bill,
+          bill_detail: nextDetailStr,
+          created_by: editorEmail,
+          updated_at: now,
+        }
+  );
+
+  const plan: BatchMutationPlan<MonthlyBillData> = {
+    upserts: {
+      monthly_bills: [{ id: targetMonth, data: nextBill as unknown as Record<string, unknown> }],
+    },
+    deletes: {},
+    result: current,
+  };
+  const nextDataset = applyMutationPlanToDataset(dataset, plan);
+  plan.result = buildMonthlyBillData(nextDataset, targetMonth);
+  return plan;
+}
+
 export function planMarkDuePaid(
   dataset: ClubDataset,
   payload: MarkDuePaidPayload,
@@ -2851,9 +3131,12 @@ export function planCloseMonth(
     carryOut =
       current.bill.carry_in +
       current.bill.billed_total +
-      current.bill.guest_income -
+      current.bill.guest_income +
+      (current.bill.club_fund_shuttle_income || 0) +
+      (current.bill.fund_transactions_net || 0) -
       actualCost -
-      (current.bill.refund_credits_total || 0);
+      (current.bill.refund_credits_total || 0) -
+      (current.bill.paid_from_fund_contribs_total || 0);
     nextActualCostOverride = actualCostOverride;
     if ('carryOutOverride' in parsedDetail) {
       const { carryOutOverride: _removed, ...rest } = parsedDetail;

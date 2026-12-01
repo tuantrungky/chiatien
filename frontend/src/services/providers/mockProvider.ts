@@ -18,6 +18,7 @@ import type {
   ParseBillAIResponse,
   PeriodType,
   SaveMonthlyContributionsPayload,
+  SaveMonthlyFundTransactionsPayload,
   ScheduleData,
   SeparatedDebtsData,
   Session,
@@ -48,6 +49,7 @@ import {
   planManageEditors,
   planMarkDuePaid,
   planSaveMonthlyContributions,
+  planSaveMonthlyFundTransactions,
   planUndoSettlement,
   planUpdateScheduleDay,
   planUpdateSession,
@@ -280,6 +282,16 @@ export const mockProvider: DataProvider = {
     const plan = planSaveMonthlyContributions(mockDataset, payload, actor.email);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('saveMonthlyContributions', plan.result);
+  },
+
+  saveMonthlyFundTransactions(
+    idToken: string,
+    payload: SaveMonthlyFundTransactionsPayload
+  ): Promise<MonthlyBillData> {
+    const actor = resolveMockActor(idToken);
+    const plan = planSaveMonthlyFundTransactions(mockDataset, payload, actor.email);
+    mockDataset = applyMutationPlanToDataset(mockDataset, plan);
+    return mockWriteDelay('saveMonthlyFundTransactions', plan.result);
   },
 
   markDuePaid(

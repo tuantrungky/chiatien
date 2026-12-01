@@ -1573,6 +1573,11 @@ export function DebtsAndSessionsPage({
                             <p className="text-slate-600">
                               • Cầu: {s.shuttle_qty} quả ={' '}
                               <span className="font-semibold">{formatVND(s.shuttle_amount)}</span>
+                              {parsedCost.shuttleSource === 'CLUB_FUND' && s.shuttle_amount > 0 && (
+                                <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                                  Cầu Quỹ nhóm
+                                </span>
+                              )}
                               {s.other_amount > 0 && ` • Khác: ${formatVND(s.other_amount)}`}
                             </p>
                           </div>

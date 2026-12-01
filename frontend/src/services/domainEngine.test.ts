@@ -14,6 +14,8 @@ import {
   planLinkMemberEmail,
   planManageEditors,
   planMarkDuePaid,
+  planSaveMonthlyContributions,
+  planSaveMonthlyFundTransactions,
   planUndoSettlement,
   planUpdateSession,
   planUpsertMember,
@@ -712,5 +714,258 @@ describe('domainEngine - SheetService.gs Parity', () => {
     const parsedDetail = JSON.parse(decAfter.bill.bill_detail || '{}');
     expect(parsedDetail.startOfMonthCreditsTotal).toBe(400000);
     expect(parsedDetail.prevMonthCreditsTotal).toBe(200000);
+  });
+
+  it('Phase 1B: AD_HOC với shuttleSource=CLUB_FUND cộng tiền cầu vào club_fund_shuttle_income và carry_out', () => {
+    const ds = createTestDataset();
+    ds.sessions = [];
+    ds.attendance = [];
+    ds.monthly_bills = [];
+    ds.monthly_dues = [];
+    ds.schedule = [];
+
+    const createPlan = planCreateSession(
+      ds,
+      {
+        date: '2026-12-05',
+        type: 'BADMINTON',
+        title: 'Đánh lẻ T7 dùng cầu quỹ',
+        totalAmount: 400000, // 300k sân + 100k cầu
+        billingMode: 'AD_HOC',
+        payerId: 'MEM_002',
+        attendeeIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004'],
+        courtAmount: 300000,
+        shuttleQty: 4,
+        shuttleAmount: 100000,
+        otherAmount: 0,
+        shuttleSource: 'CLUB_FUND',
+      },
+      'tuantrungky@gmail.com'
+    );
+
+    const parsedCost = JSON.parse(createPlan.result.session.cost_detail || '{}');
+    expect(parsedCost.shuttleSource).toBe('CLUB_FUND');
+    expect(createPlan.result.session.shuttle_amount).toBe(100000);
+
+    const dsAfter = applyMutationPlanToDataset(ds, createPlan);
+    const decBill = buildMonthlyBillData(dsAfter, '2026-12');
+    expect(decBill.bill.club_fund_shuttle_income).toBe(100000);
+    // carryIn=0, billed=0, guest=0, clubFundShuttleIncome=100k -> carry_out = 100k
+    expect(decBill.bill.carry_out).toBe(100000);
+    expect(decBill.bill.cash_balance).toBe(100000);
+  });
+
+  it('Phase 1C & 1D: Sổ Thu/Chi quỹ khác bảo toàn khi phát hành bill, OVERTIME_PAID giảm overtime gợi ý tháng sau, và PAID_FROM_FUND không trừ hóa đơn tháng sau', () => {
+    const ds = createTestDataset();
+    ds.sessions = [];
+    ds.attendance = [];
+    ds.monthly_bills = [];
+    ds.monthly_dues = [];
+    ds.schedule = [];
+
+    // Tháng 2026-11: có 1 buổi phát sinh 300.000đ (MONTHLY, court_amount=300k, không cầu/khác)
+    ds.sessions.push({
+      session_id: 'SES_202611_OT',
+      date: '2026-11-29',
+      type: 'BADMINTON',
+      title: 'Đánh thêm giờ T11',
+      total_amount: 300000,
+      guest_fee: 0,
+      payer_id: 'MEM_001',
+      payer_name: 'Thảo',
+      per_person_amount: 75000,
+      attendee_count: 4,
+      receipt_drive_id: '',
+      receipt_url: '',
+      receipt_summary: '',
+      note: '',
+      court_amount: 300000,
+      shuttle_qty: 0,
+      shuttle_amount: 0,
+      other_amount: 0,
+      cost_detail: '',
+      venue_type: '',
+      plan_id: '',
+      billing_mode: 'MONTHLY',
+      created_by: 'tuantrungky@gmail.com',
+      created_at: '2026-11-29T21:00:00+07:00',
+      updated_at: '2026-11-29T21:00:00+07:00',
+    });
+
+    // Chưa chi trả overtime -> tháng 2026-12 gợi ý 300k
+    const decPreviewBeforePay = buildMonthlyBillData(ds, '2026-12');
+    expect(decPreviewBeforePay.suggestedPrevOvertime).toBe(300000);
+
+    // Lưu Thu/Chi quỹ khác ở 2026-11: +500k giao lưu (INTERCLUB), -100k chi nước (OTHER), -200k trả tiền sân phát sinh (OVERTIME_PAID)
+    const txPlan = planSaveMonthlyFundTransactions(
+      ds,
+      {
+        month: '2026-11',
+        transactions: [
+          {
+            id: 'TX_1',
+            date: '2026-11-10',
+            type: 'INCOME',
+            category: 'INTERCLUB',
+            note: 'Thu giao lưu CLB bạn',
+            amount: 500000,
+          },
+          {
+            id: 'TX_2',
+            date: '2026-11-15',
+            type: 'EXPENSE',
+            category: 'OTHER',
+            note: 'Mua nước',
+            amount: 100000,
+          },
+          {
+            id: 'TX_3',
+            date: '2026-11-29',
+            type: 'EXPENSE',
+            category: 'OVERTIME_PAID',
+            note: 'Quỹ trả sân thêm giờ',
+            amount: 200000,
+          },
+        ],
+      },
+      'tuantrungky@gmail.com'
+    );
+    let dsState = applyMutationPlanToDataset(ds, txPlan);
+
+    // Phát hành hóa đơn T11 (estimate=2.000.000): actual_cost phải giữ 2.000.000 (không bị cộng đúp 300k overtime vào T11)
+    // đồng thời không làm mất fundTransactions vừa lưu!
+    const issueNovPlan = planIssueMonthlyBill(
+      dsState,
+      {
+        month: '2026-11',
+        estimate: 2000000,
+        courtFee: 2000000,
+        carryIn: 0,
+        memberIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004'],
+      },
+      'tuantrungky@gmail.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, issueNovPlan);
+
+    // Lưu 2 người góp cầu T11: MEM_001 chọn DEDUCT_NEXT_BILL (200k), MEM_002 chọn PAID_FROM_FUND (150k)
+    const contribPlan = planSaveMonthlyContributions(
+      dsState,
+      {
+        month: '2026-11',
+        contributions: [
+          {
+            member_id: 'MEM_001',
+            member_name: 'Thảo',
+            tube_qty: 1,
+            unit_price: 200000,
+            amount: 200000,
+            contribution_timing: 'PREV_MONTH',
+            settlement_mode: 'DEDUCT_NEXT_BILL',
+          },
+          {
+            member_id: 'MEM_002',
+            member_name: 'Tuấn',
+            tube_qty: 1,
+            unit_price: 150000,
+            amount: 150000,
+            contribution_timing: 'PREV_MONTH',
+            settlement_mode: 'PAID_FROM_FUND',
+          },
+        ],
+      },
+      'tuantrungky@gmail.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, contribPlan);
+
+    const novData = buildMonthlyBillData(dsState, '2026-11');
+    expect(novData.bill.actual_cost).toBe(2000000); // không double-count 300k EXTRA_OVERTIME
+    expect(novData.fundTransactions).toHaveLength(3);
+    expect(novData.bill.fund_income_total).toBe(500000);
+    expect(novData.bill.fund_expense_total).toBe(300000);
+    expect(novData.bill.fund_transactions_net).toBe(200000); // +500k - 300k
+    expect(novData.bill.paid_from_fund_contribs_total).toBe(150000); // MEM_002
+    // billed = 2.000.000, actual = 2.000.000, fund_net = +200k, paid_from_fund = -150k => carry_out = +50k
+    expect(novData.bill.carry_out).toBe(50000);
+    // Chưa ai đóng bill T11 => collected_main_total = 0, cash_balance = 0 - 2.000.000 + 200.000 - 150.000 = -1.950.000
+    expect(novData.bill.collected_main_total).toBe(0);
+    expect(novData.bill.unpaid_main_total).toBe(2000000);
+    expect(novData.bill.cash_balance).toBe(-1950000);
+
+    // Đánh dấu 2 người (1.000.000) đã đóng tiền T11 -> cash_balance tăng lên -950.000
+    const due1 = novData.dues.find((d) => d.member_id === 'MEM_001')!;
+    const due2 = novData.dues.find((d) => d.member_id === 'MEM_002')!;
+    dsState = applyMutationPlanToDataset(dsState, planMarkDuePaid(dsState, { dueId: due1.due_id }, 'tuantrungky@gmail.com'));
+    dsState = applyMutationPlanToDataset(dsState, planMarkDuePaid(dsState, { dueId: due2.due_id }, 'tuantrungky@gmail.com'));
+    const novPaidData = buildMonthlyBillData(dsState, '2026-11');
+    expect(novPaidData.bill.collected_main_total).toBe(1000000);
+    expect(novPaidData.bill.unpaid_main_total).toBe(1000000);
+    expect(novPaidData.bill.cash_balance).toBe(-950000);
+
+    // Kiểm tra tháng 2026-12:
+    // - suggestedPrevOvertime = 300k - 200k (OVERTIME_PAID) = 100k
+    // - prevMonthContributions chỉ còn MEM_001 (200k), loại bỏ MEM_002 (PAID_FROM_FUND)
+    // - prevMonthMemberIds chứa 4 thành viên T11
+    const decPreview = buildMonthlyBillData(dsState, '2026-12');
+    expect(decPreview.suggestedPrevOvertime).toBe(100000);
+    expect(decPreview.prevMonthContributions || []).toHaveLength(1);
+    expect((decPreview.prevMonthContributions || [])[0].member_id).toBe('MEM_001');
+    expect(decPreview.prevMonthMemberIds).toEqual(['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004']);
+  });
+
+  it('Phase 1A: Phát hành bill có newMemberIds tách riêng suất Người cũ / Người mới (miễn carryIn & prevOvertime)', () => {
+    const ds = createTestDataset();
+    ds.sessions = [];
+    ds.attendance = [];
+    ds.monthly_bills = [];
+    ds.monthly_dues = [];
+    ds.schedule = [];
+
+    // Giả lập carryIn = +300.000 từ T11 và prevOvertimeFee = 600.000
+    // Base = 2.000.000 / 4 = 500.000 (Người mới: 500.000)
+    // Người cũ = 500.000 + (600.000 - 300.000) / 3 = 600.000
+    ds.monthly_bills.push({
+      month: '2026-11',
+      estimate: 0,
+      carry_in: 0,
+      to_collect: 0,
+      member_count: 3,
+      per_member: 0,
+      billed_total: 0,
+      actual_cost: 0,
+      actual_cost_override: null,
+      guest_income: 0,
+      carry_out: 300000,
+      status: 'CLOSED',
+      created_by: 'tuantrungky@gmail.com',
+      closed_at: '2026-11-30T23:00:00+07:00',
+      bill_detail: JSON.stringify({ memberIds: ['MEM_001', 'MEM_002', 'MEM_003'] }),
+    });
+
+    const issuePlan = planIssueMonthlyBill(
+      ds,
+      {
+        month: '2026-12',
+        estimate: 2600000,
+        courtFee: 2000000,
+        prevOvertimeFee: 600000,
+        carryIn: 300000,
+        memberIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004'],
+        newMemberIds: ['MEM_004'],
+      },
+      'tuantrungky@gmail.com'
+    );
+    const dsAfter = applyMutationPlanToDataset(ds, issuePlan);
+    const decAfter = buildMonthlyBillData(dsAfter, '2026-12');
+
+    // Người mới (MEM_004) = 500.000; Người cũ (MEM_001..003) = 500.000 + (600k - 300k)/3 = 600.000
+    expect(decAfter.dues.find((d) => d.member_id === 'MEM_004')?.amount).toBe(500000);
+    expect(decAfter.dues.find((d) => d.member_id === 'MEM_004')?.is_new_member).toBe(true);
+    expect(decAfter.dues.find((d) => d.member_id === 'MEM_001')?.amount).toBe(600000);
+    expect(decAfter.dues.find((d) => d.member_id === 'MEM_001')?.is_new_member).toBe(false);
+
+    const parsedDetail = JSON.parse(decAfter.bill.bill_detail || '{}');
+    expect(parsedDetail.newMemberIds).toEqual(['MEM_004']);
+    expect(parsedDetail.perNewMember).toBe(500000);
+    expect(parsedDetail.perOldMember).toBe(600000);
   });
 });

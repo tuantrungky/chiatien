@@ -281,4 +281,32 @@ describe('monthlyBill', () => {
     expect(res.carryOverCredits[0].amount).toBe(500000);
     expect(res.carryOverCredits[0].contribution_timing).toBe('PREV_MONTH');
   });
+
+  it('Tách Người mới vs Người cũ giống Excel Thủ quỹ T11 (chi tiet!A139:I148)', () => {
+    // Sân = 1.852.500, Cầu = 4*310.000 = 1.240.000 -> baseMonthCost = 3.092.500
+    // 10 suất (1 mới = HA, 9 cũ), thêm giờ T10 = 385.000, quỹ dư T10 = 750.000
+    // Người mới HA: ceil(3.092.500 / 10) = 310.000 (làm tròn 1.000đ)
+    // Người cũ (9 người): ceil((3.092.500 - 310.000 + 385.000 - 750.000) / 9) = ceil(2.417.500 / 9) = 269.000
+    const res = calculateDetailedMonthlyBill({
+      courtFee: 1852500,
+      shuttleTubeQty: 4,
+      shuttleTubePrice: 310000,
+      prevOvertimeFee: 385000,
+      carryIn: 750000,
+      memberIds: ['M1', 'M2', 'M3', 'M4', 'M5', 'M6', 'M7', 'M8', 'M9', 'HA'],
+      newMemberIds: ['HA'],
+      roundingUnit: 1000,
+    });
+
+    expect(res.newMemberCount).toBe(1);
+    expect(res.oldMemberCount).toBe(9);
+    expect(res.perNewMember).toBe(310000);
+    expect(res.perOldMember).toBe(269000);
+    expect(res.perMember).toBe(269000);
+    expect(res.memberDues.find((d) => d.memberId === 'HA')?.isNewMember).toBe(true);
+    expect(res.memberDues.find((d) => d.memberId === 'HA')?.baseAmount).toBe(310000);
+    expect(res.memberDues.find((d) => d.memberId === 'M1')?.isNewMember).toBe(false);
+    expect(res.memberDues.find((d) => d.memberId === 'M1')?.baseAmount).toBe(269000);
+    expect(res.billedTotal).toBe(310000 + 269000 * 9);
+  });
 });

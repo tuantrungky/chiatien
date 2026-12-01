@@ -15,10 +15,12 @@ import {
   Receipt,
   UserCheck,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { CloseMonthModal } from '../components/monthly/CloseMonthModal';
 import { IssueMonthlyBillModal } from '../components/monthly/IssueMonthlyBillModal';
 import { MonthlyContributionsModal } from '../components/monthly/MonthlyContributionsModal';
+import { MonthlyFundTransactionsModal } from '../components/monthly/MonthlyFundTransactionsModal';
 import { OverdueBadge } from '../components/OverdueBadge';
 import type { VietQRModalData } from '../components/VietQRModal';
 import { useAuth } from '../contexts/AuthContext';
@@ -76,6 +78,7 @@ export function MonthlyBadmintonPage({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [issueOpen, setIssueOpen] = useState(false);
   const [contribOpen, setContribOpen] = useState(false);
+  const [fundTxOpen, setFundTxOpen] = useState(false);
   const [closeOpen, setCloseOpen] = useState(false);
 
   const settings = bootstrap?.settings;
@@ -98,11 +101,15 @@ export function MonthlyBadmintonPage({
       return JSON.parse(bill.bill_detail) as {
         startOfMonthCreditsTotal?: number;
         prevMonthCreditsTotal?: number;
+        newMemberIds?: string[];
+        perNewMember?: number;
+        perOldMember?: number;
       };
     } catch {
       return null;
     }
   }, [bill?.bill_detail]);
+  const fundTransactions = monthlyBill?.fundTransactions || [];
   const dues = monthlyBill?.dues || [];
   const contributions = useMemo(() => {
     if (monthlyBill?.contributions && monthlyBill.contributions.length > 0) {
@@ -352,6 +359,14 @@ export function MonthlyBadmintonPage({
                 <p className="text-base font-extrabold text-emerald-700 mt-0.5">
                   {formatVND(bill?.per_member ?? 0)}
                 </p>
+                {parsedBillDetail?.newMemberIds?.length &&
+                (parsedBillDetail.perNewMember ?? 0) > 0 &&
+                (parsedBillDetail.perOldMember ?? 0) > 0 ? (
+                  <p className="text-[10px] text-emerald-800 font-semibold leading-snug">
+                    Cũ: {formatVND(parsedBillDetail.perOldMember ?? 0)} • Mới:{' '}
+                    {formatVND(parsedBillDetail.perNewMember ?? 0)}
+                  </p>
+                ) : null}
                 <p className="text-[10px] text-emerald-700">
                   {bill?.member_count ?? 0} MAIN • Thực thu {formatVND(bill?.billed_total ?? 0)}
                 </p>
@@ -372,7 +387,21 @@ export function MonthlyBadmintonPage({
                     ? `Chi dự kiến (chủ sân): ${formatVND(bill?.actual_cost ?? 0)}`
                     : `Chi: ${formatVND(bill?.actual_cost ?? 0)}`}{' '}
                   • VL thu: {formatVND(bill?.guest_income ?? 0)}
+                  {(bill?.club_fund_shuttle_income ?? 0) > 0 &&
+                    ` • Cầu quỹ: +${formatVND(bill?.club_fund_shuttle_income ?? 0)}`}
+                  {(bill?.fund_transactions_net ?? 0) !== 0 &&
+                    ` • Quỹ khác: ${(bill?.fund_transactions_net ?? 0) >= 0 ? '+' : ''}${formatVND(
+                      bill?.fund_transactions_net ?? 0
+                    )}`}
+                  {(bill?.paid_from_fund_contribs_total ?? 0) > 0 &&
+                    ` • Hoàn cầu: -${formatVND(bill?.paid_from_fund_contribs_total ?? 0)}`}
                 </p>
+                {(bill?.unpaid_main_total ?? 0) > 0 && (
+                  <p className="text-[10px] font-semibold text-slate-600 mt-0.5 leading-snug">
+                    Tiền mặt thực có: {formatVND(bill?.cash_balance ?? 0)} (còn{' '}
+                    {formatVND(bill?.unpaid_main_total ?? 0)} MAIN chưa đóng)
+                  </p>
+                )}
                 <p className="text-[10px] text-slate-500 mt-0.5 leading-snug">
                   Sân thêm giờ phát sinh (nếu có) sẽ được cộng vào hóa đơn tháng sau.
                 </p>
@@ -463,18 +492,24 @@ export function MonthlyBadmintonPage({
                             • {c.tube_qty} ống × {formatVND(c.unit_price)}
                           </span>
                         </p>
-                        {c.contribution_timing && (
-                          <span
-                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                              c.contribution_timing === 'START_OF_MONTH'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-blue-100 text-blue-800'
-                            }`}
-                          >
-                            {c.contribution_timing === 'START_OF_MONTH'
-                              ? 'Góp đầu tháng'
-                              : 'Góp tháng trước'}
+                        {c.settlement_mode === 'PAID_FROM_FUND' ? (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-200 text-amber-900">
+                            Đã hoàn từ Quỹ
                           </span>
+                        ) : (
+                          c.contribution_timing && (
+                            <span
+                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                c.contribution_timing === 'START_OF_MONTH'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-blue-100 text-blue-800'
+                              }`}
+                            >
+                              {c.contribution_timing === 'START_OF_MONTH'
+                                ? 'Góp đầu tháng'
+                                : 'Góp tháng trước'}
+                            </span>
+                          )
                         )}
                       </div>
                       {c.note && <p className="text-[11px] text-slate-500 truncate">{c.note}</p>}
@@ -488,6 +523,92 @@ export function MonthlyBadmintonPage({
                   <span>Tổng góp trong tháng ({totalContribTubes} ống):</span>
                   <span className="font-extrabold text-slate-900">
                     {formatVND(totalContribAmount)}
+                  </span>
+                </div>
+              </div>
+            )}
+          </section>
+
+          {/* Card Sổ Thu / Chi quỹ khác trong tháng */}
+          <section className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5 shadow-xs">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-sky-50 text-[#1d5fa7] flex items-center justify-center shrink-0">
+                  <Wallet className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Sổ Thu / Chi quỹ khác ({formatMonthLabel(activeMonth)})
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Bánh sinh nhật, giao lưu, cầu Quỹ nhóm phát sinh &amp; các khoản thu/chi lẻ
+                  </p>
+                </div>
+              </div>
+
+              {isEditor && (
+                <button
+                  type="button"
+                  onClick={() => setFundTxOpen(true)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#113b66] hover:bg-[#174676] text-white text-xs font-bold cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{fundTransactions.length > 0 ? 'Sửa sổ quỹ' : 'Thêm thu/chi quỹ'}</span>
+                </button>
+              )}
+            </div>
+
+            {(bill?.club_fund_shuttle_income ?? 0) > 0 && (
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-emerald-50/70 border border-emerald-200 px-3 py-2 text-xs">
+                <span className="font-semibold text-emerald-900">
+                  Thu tiền cầu Quỹ nhóm từ các buổi phát sinh trong tháng
+                </span>
+                <span className="font-extrabold text-emerald-700 shrink-0">
+                  +{formatVND(bill?.club_fund_shuttle_income ?? 0)}
+                </span>
+              </div>
+            )}
+
+            {fundTransactions.length === 0 ? (
+              <p className="text-xs text-slate-500 bg-slate-50 rounded-xl px-3 py-2.5 border border-slate-100">
+                Chưa có khoản Thu / Chi quỹ khác nào trong {formatMonthLabel(activeMonth)}.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {fundTransactions.map((tx) => (
+                  <div
+                    key={tx.id}
+                    className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                      tx.type === 'INCOME'
+                        ? 'bg-emerald-50/50 border-emerald-100'
+                        : 'bg-rose-50/50 border-rose-100'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 truncate">
+                        {tx.note || (tx.type === 'INCOME' ? 'Thu quỹ khác' : 'Chi quỹ khác')}
+                      </p>
+                      <p className="text-[11px] text-slate-500">{formatShortDateVN(tx.date)}</p>
+                    </div>
+                    <span
+                      className={`font-extrabold shrink-0 ${
+                        tx.type === 'INCOME' ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {tx.type === 'INCOME' ? '+' : '-'}
+                      {formatVND(tx.amount)}
+                    </span>
+                  </div>
+                ))}
+                <div className="flex items-center justify-between text-xs pt-1 px-1 text-slate-600">
+                  <span>Thu/Chi ròng sổ quỹ khác:</span>
+                  <span
+                    className={`font-extrabold ${
+                      (bill?.fund_transactions_net ?? 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                    }`}
+                  >
+                    {(bill?.fund_transactions_net ?? 0) >= 0 ? '+' : ''}
+                    {formatVND(bill?.fund_transactions_net ?? 0)}
                   </span>
                 </div>
               </div>
@@ -542,6 +663,11 @@ export function MonthlyBadmintonPage({
                             {isMine && (
                               <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-600 text-white">
                                 Bạn
+                              </span>
+                            )}
+                            {d.is_new_member && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-100 text-violet-800">
+                                Người mới
                               </span>
                             )}
                             {hasCredit && (
@@ -797,7 +923,17 @@ export function MonthlyBadmintonPage({
         />
       )}
 
-      {/* MODAL 3: CHỐT THÁNG */}
+      {/* MODAL 3: SỔ THU CHI QUỸ KHÁC */}
+      {fundTxOpen && isEditor && (
+        <MonthlyFundTransactionsModal
+          activeMonth={activeMonth}
+          transactions={fundTransactions}
+          onClose={() => setFundTxOpen(false)}
+          onSuccess={onRefreshAll}
+        />
+      )}
+
+      {/* MODAL 4: CHỐT THÁNG */}
       {closeOpen && isEditor && (
         <CloseMonthModal
           activeMonth={activeMonth}

@@ -18,6 +18,7 @@ import type {
   ParseBillAIResponse,
   PeriodType,
   SaveMonthlyContributionsPayload,
+  SaveMonthlyFundTransactionsPayload,
   ScheduleData,
   SeparatedDebtsData,
   Session,
@@ -254,6 +255,13 @@ export const gasProvider: DataProvider = {
     payload: SaveMonthlyContributionsPayload
   ): Promise<MonthlyBillData> {
     return gasPost<MonthlyBillData>('saveMonthlyContributions', idToken, payload);
+  },
+
+  saveMonthlyFundTransactions(
+    idToken: string,
+    payload: SaveMonthlyFundTransactionsPayload
+  ): Promise<MonthlyBillData> {
+    return gasPost<MonthlyBillData>('saveMonthlyFundTransactions', idToken, payload);
   },
 
   markDuePaid(

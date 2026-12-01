@@ -10,6 +10,16 @@ export type SessionItemKind = 'BILL' | 'ITEM';
 export type ScheduleStatus = 'PLANNED' | 'DONE' | 'CANCELLED';
 export type MonthlyBillStatus = 'OPEN' | 'CLOSED';
 export type ShuttleContributionTiming = 'START_OF_MONTH' | 'PREV_MONTH';
+export type ShuttleContributionSettlementMode = 'DEDUCT_NEXT_BILL' | 'PAID_FROM_FUND';
+export type ShuttleSource = 'CLUB_FUND' | 'PAYER';
+export type FundTransactionType = 'INCOME' | 'EXPENSE';
+export type FundTransactionCategory =
+  | 'GIFT_EVENT'
+  | 'INTERCLUB'
+  | 'SHUTTLE_REFUND'
+  | 'OVERTIME_PAID'
+  | 'CUSTOM_MEMBER'
+  | 'OTHER';
 export type PaymentMethod = 'VIETQR' | 'CASH' | 'BANK_TRANSFER';
 export type EditorRole = 'ADMIN' | 'EDITOR' | 'MEMBER';
 export type PeriodType = 'WEEK' | 'MONTH' | 'QUARTER' | 'YEAR' | 'ALL';
@@ -57,6 +67,7 @@ export interface BadmintonCostDetail {
   courtOverride: boolean;
   shuttleOverride: boolean;
   totalOverride: boolean;
+  shuttleSource?: ShuttleSource;
 }
 
 export interface Session {
@@ -138,7 +149,18 @@ export interface ShuttleContributionItem {
   unit_price: number;
   amount: number;
   contribution_timing?: ShuttleContributionTiming;
+  settlement_mode?: ShuttleContributionSettlementMode;
   note?: string;
+  created_at?: string;
+}
+
+export interface ClubFundTransaction {
+  id: string;
+  date: string; // YYYY-MM-DD
+  type: FundTransactionType;
+  category: FundTransactionCategory;
+  amount: number;
+  note: string;
   created_at?: string;
 }
 
@@ -150,6 +172,10 @@ export interface MonthlyBillDetail {
   appliedCredits?: ShuttleContributionItem[];
   startOfMonthCreditsTotal?: number;
   prevMonthCreditsTotal?: number;
+  newMemberIds?: string[];
+  perNewMember?: number;
+  perOldMember?: number;
+  fundTransactions?: ClubFundTransaction[];
   refundCredits?: ShuttleContributionItem[];
   refundCreditsTotal?: number;
   note?: string;
@@ -183,6 +209,14 @@ export interface MonthlyBill {
   carry_over_credits?: string;
   logged_sessions_cost?: number;
   is_projected_cost?: boolean;
+  club_fund_shuttle_income?: number;
+  fund_income_total?: number;
+  fund_expense_total?: number;
+  fund_transactions_net?: number;
+  paid_from_fund_contribs_total?: number;
+  collected_main_total?: number;
+  unpaid_main_total?: number;
+  cash_balance?: number;
 }
 
 export interface MonthlyDue {
@@ -194,6 +228,7 @@ export interface MonthlyDue {
   base_amount?: number;
   credit_amount?: number;
   credit_note?: string;
+  is_new_member?: boolean;
   issued_at?: string;
   is_paid: boolean;
   paid_at: string;
@@ -310,6 +345,7 @@ export interface BadmintonMonthlyDueItem {
   base_amount?: number;
   credit_amount?: number;
   credit_note?: string;
+  is_new_member?: boolean;
   issued_at?: string;
   is_paid: boolean;
   paid_at: string;
@@ -439,8 +475,10 @@ export interface MonthlyBillData {
   };
   suggestedEstimateFromSchedule: number;
   suggestedPrevOvertime?: number;
+  prevMonthMemberIds?: string[];
   contributions?: ShuttleContributionItem[];
   prevMonthContributions?: ShuttleContributionItem[];
+  fundTransactions?: ClubFundTransaction[];
   refundCredits?: ShuttleContributionItem[];
 }
 
@@ -584,6 +622,7 @@ export interface CreateSessionPayload {
   costDetail?: BadmintonCostDetail;
   planId?: string;
   billingMode?: BadmintonBillingMode;
+  shuttleSource?: ShuttleSource;
   // Ăn nhậu góp món
   venueType?: DrinkingVenueType;
   items?: SessionItemInput[];
@@ -652,6 +691,7 @@ export interface IssueMonthlyBillPayload {
   month: string;
   estimate: number;
   memberIds: string[];
+  newMemberIds?: string[];
   courtFee?: number;
   shuttleTubeQty?: number;
   shuttleTubePrice?: number;
@@ -674,7 +714,20 @@ export interface SaveMonthlyContributionsPayload {
     unit_price: number;
     amount?: number;
     contribution_timing?: ShuttleContributionTiming;
+    settlement_mode?: ShuttleContributionSettlementMode;
     note?: string;
+  }>;
+}
+
+export interface SaveMonthlyFundTransactionsPayload {
+  month: string;
+  transactions: Array<{
+    id?: string;
+    date: string;
+    type: FundTransactionType;
+    category: FundTransactionCategory;
+    amount: number;
+    note: string;
   }>;
 }
 

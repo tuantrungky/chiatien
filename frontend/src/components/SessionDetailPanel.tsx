@@ -149,6 +149,11 @@ export function SessionDetailPanel({
           <p className="text-slate-600">
             • Cầu: {session.shuttle_qty} quả ={' '}
             <span className="font-semibold">{formatVND(session.shuttle_amount)}</span>
+            {parsedCost.shuttleSource === 'CLUB_FUND' && session.shuttle_amount > 0 && (
+              <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                Cầu Quỹ nhóm
+              </span>
+            )}
             {session.other_amount > 0 && ` • Khác: ${formatVND(session.other_amount)}`}
           </p>
         </div>

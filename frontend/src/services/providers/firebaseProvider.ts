@@ -39,6 +39,7 @@ import type {
   ParseBillAIResponse,
   PeriodType,
   SaveMonthlyContributionsPayload,
+  SaveMonthlyFundTransactionsPayload,
   ScheduleData,
   ScheduleDay,
   SeparatedDebtsData,
@@ -75,6 +76,7 @@ import {
   planManageEditors,
   planMarkDuePaid,
   planSaveMonthlyContributions,
+  planSaveMonthlyFundTransactions,
   planUndoSettlement,
   planUpdateScheduleDay,
   planUpdateSession,
@@ -1392,6 +1394,23 @@ export const firebaseProvider: DataProvider = {
         const actor = await assertEditorActor(idToken);
         const dataset = await fetchScopedDataset({ activeMonth: payload.month });
         const plan = planSaveMonthlyContributions(dataset, payload, actor.email);
+        await commitMutationPlan(plan, actor.email);
+        return plan.result;
+      } catch (err) {
+        mapFirebaseError(err);
+      }
+    });
+  },
+
+  async saveMonthlyFundTransactions(
+    idToken: string,
+    payload: SaveMonthlyFundTransactionsPayload
+  ): Promise<MonthlyBillData> {
+    return trackWrite('saveMonthlyFundTransactions', async () => {
+      try {
+        const actor = await assertEditorActor(idToken);
+        const dataset = await fetchScopedDataset({ activeMonth: payload.month });
+        const plan = planSaveMonthlyFundTransactions(dataset, payload, actor.email);
         await commitMutationPlan(plan, actor.email);
         return plan.result;
       } catch (err) {

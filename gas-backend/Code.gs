@@ -278,6 +278,10 @@ function doPost(e) {
           result = saveMonthlyContributionsRecord(payload, auth.email);
           break;
 
+        case 'saveMonthlyFundTransactions':
+          result = saveMonthlyFundTransactionsRecord(payload, auth.email);
+          break;
+
         case 'markDuePaid':
           result = markDuePaidRecord(payload, auth.email);
           break;

@@ -35,6 +35,7 @@ import type {
   SessionItemKind,
   SessionType,
   SettingsMap,
+  ShuttleSource,
 } from '../types';
 import {
   calculateAdhocPerPerson,
@@ -134,8 +135,22 @@ export function CreateSessionPage({
   const [manualCourtStr, setManualCourtStr] = useState<string>('0');
   const [shuttleQtyStr, setShuttleQtyStr] = useState<string>('0');
   const [shuttlePriceStr, setShuttlePriceStr] = useState<string>(
-    String(settings.shuttle_price || 0)
+    String(settings.shuttle_price || 25000)
   );
+  const [shuttleSource, setShuttleSource] = useState<ShuttleSource>(() => {
+    if (editingSession?.type === 'BADMINTON' && editingSession.cost_detail) {
+      try {
+        const parsed = JSON.parse(editingSession.cost_detail) as BadmintonCostDetail;
+        if (parsed.shuttleSource === 'CLUB_FUND' || parsed.shuttleSource === 'PAYER') {
+          return parsed.shuttleSource;
+        }
+      } catch {
+        // ignore
+      }
+      return 'PAYER';
+    }
+    return 'CLUB_FUND';
+  });
   const [shuttleOverride, setShuttleOverride] = useState<boolean>(false);
   const [manualShuttleStr, setManualShuttleStr] = useState<string>('0');
   const [otherAmountStr, setOtherAmountStr] = useState<string>('0');
@@ -213,7 +228,8 @@ export function CreateSessionPage({
               setCourtLines(parsed.courtLines.filter((l) => l.isExtra || (l.amount ?? 0) > 0));
             }
           }
-          setShuttlePriceStr(String(parsed.shuttlePrice ?? settings.shuttle_price ?? 0));
+          setShuttlePriceStr(String(parsed.shuttlePrice ?? settings.shuttle_price ?? 25000));
+          setShuttleSource(parsed.shuttleSource || 'PAYER');
           setCourtOverride(Boolean(parsed.courtOverride));
           setShuttleOverride(Boolean(parsed.shuttleOverride));
           setTotalOverride(Boolean(parsed.totalOverride));
@@ -299,6 +315,7 @@ export function CreateSessionPage({
         manualShuttleAmount: Number(manualShuttleStr) || 0,
         totalOverride,
         manualTotalAmount: Number(manualTotalStr) || 0,
+        shuttleSource: billingMode === 'AD_HOC' ? shuttleSource : undefined,
       }),
     [
       courtLines,
@@ -311,6 +328,8 @@ export function CreateSessionPage({
       manualShuttleStr,
       totalOverride,
       manualTotalStr,
+      billingMode,
+      shuttleSource,
     ]
   );
 
@@ -598,6 +617,7 @@ export function CreateSessionPage({
                 billingMode === 'MONTHLY' ? monthlyExtraCourtAmount : badmintonCost.totalAmount,
               guestFee: billingMode === 'MONTHLY' ? guestFee : 0,
               billingMode,
+              shuttleSource: billingMode === 'AD_HOC' ? shuttleSource : undefined,
               payerId: billingMode === 'AD_HOC' ? badmintonPayerId || defaultTreasurerId : undefined,
               courtAmount:
                 billingMode === 'MONTHLY' ? monthlyExtraCourtAmount : badmintonCost.courtAmount,
@@ -1208,58 +1228,95 @@ export function CreateSessionPage({
           </div>
 
           {/* Tiền quả cầu */}
-          <div className="grid grid-cols-3 gap-2">
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">Số quả cầu</label>
-              <input
-                type="number"
-                min={0}
-                step={1}
-                value={shuttleQtyStr}
-                onChange={(e) => setShuttleQtyStr(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">Giá/quả (đ)</label>
-              <input
-                type="number"
-                min={0}
-                step={1000}
-                value={shuttlePriceStr}
-                onChange={(e) => setShuttlePriceStr(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold"
-              />
-            </div>
-            <div>
-              <div className="flex items-center justify-between mb-1">
-                <label className="text-xs font-semibold text-slate-600 truncate">Tiền cầu</label>
-                {shuttleOverride && (
-                  <button
-                    type="button"
-                    onClick={() => setShuttleOverride(false)}
-                    className="text-[10px] font-semibold text-emerald-700 cursor-pointer"
-                  >
-                    Tự tính
-                  </button>
-                )}
+          <div className="space-y-2">
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Số quả cầu</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  value={shuttleQtyStr}
+                  onChange={(e) => setShuttleQtyStr(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold"
+                />
               </div>
-              <input
-                type="number"
-                min={0}
-                step={1000}
-                value={
-                  shuttleOverride
-                    ? manualShuttleStr
-                    : String(badmintonCost.calculatedShuttleAmount)
-                }
-                onChange={(e) => {
-                  setShuttleOverride(true);
-                  setManualShuttleStr(e.target.value);
-                }}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold"
-              />
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Giá/quả (đ)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1000}
+                  value={shuttlePriceStr}
+                  onChange={(e) => setShuttlePriceStr(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold"
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-semibold text-slate-600 truncate">Tiền cầu</label>
+                  {shuttleOverride && (
+                    <button
+                      type="button"
+                      onClick={() => setShuttleOverride(false)}
+                      className="text-[10px] font-semibold text-emerald-700 cursor-pointer"
+                    >
+                      Tự tính
+                    </button>
+                  )}
+                </div>
+                <input
+                  type="number"
+                  min={0}
+                  step={1000}
+                  value={
+                    shuttleOverride
+                      ? manualShuttleStr
+                      : String(badmintonCost.calculatedShuttleAmount)
+                  }
+                  onChange={(e) => {
+                    setShuttleOverride(true);
+                    setManualShuttleStr(e.target.value);
+                  }}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold"
+                />
+              </div>
             </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShuttleSource('CLUB_FUND')}
+                className={`py-2 px-2.5 rounded-xl text-[11px] sm:text-xs font-bold border transition cursor-pointer ${
+                  shuttleSource === 'CLUB_FUND'
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                Cầu Quỹ nhóm (về Quỹ CLB)
+              </button>
+              <button
+                type="button"
+                onClick={() => setShuttleSource('PAYER')}
+                className={`py-2 px-2.5 rounded-xl text-[11px] sm:text-xs font-bold border transition cursor-pointer ${
+                  shuttleSource === 'PAYER'
+                    ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                    : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                Người ứng tiền tự mua
+              </button>
+            </div>
+
+            {shuttleSource === 'CLUB_FUND' && badmintonCost.shuttleAmount > 0 && (
+              <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 leading-snug">
+                {badmintonCost.courtAmount === 0 && badmintonCost.otherAmount === 0
+                  ? `Toàn bộ tiền cầu (${formatVND(badmintonCost.shuttleAmount)}) thu về Quỹ CLB (Thủ quỹ).`
+                  : `Tiền cầu Quỹ nhóm (${formatVND(badmintonCost.shuttleAmount)}) sẽ cộng vào Sổ Quỹ tháng; phần sân & chi phí khác (${formatVND(
+                      badmintonCost.courtAmount + badmintonCost.otherAmount
+                    )}) thuộc người ứng tiền.`}
+              </p>
+            )}
           </div>
 
           {/* Chi phí khác & Tổng tiền buổi cầu */}

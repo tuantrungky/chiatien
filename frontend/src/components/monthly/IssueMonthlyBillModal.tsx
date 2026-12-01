@@ -95,6 +95,20 @@ function buildInitialIssueState(
         }));
 
   const currentDueMemberIds = dues.map((d) => d.member_id);
+  const selectedMainIds =
+    currentDueMemberIds.length > 0
+      ? currentDueMemberIds
+      : mainMembers.map((m) => m.member_id);
+  const prevMonthMemberIds = monthlyBill?.prevMonthMemberIds || [];
+  const prevMemberSet = new Set(prevMonthMemberIds);
+  const initialNewMemberIds =
+    dues.length > 0
+      ? Array.isArray(parsedDetail.newMemberIds)
+        ? parsedDetail.newMemberIds
+        : dues.filter((d) => d.is_new_member).map((d) => d.member_id)
+      : prevMonthMemberIds.length > 0
+      ? selectedMainIds.filter((id) => !prevMemberSet.has(id))
+      : [];
 
   return {
     courtFeeStr: String(suggestedCourt),
@@ -107,10 +121,8 @@ function buildInitialIssueState(
     manualVenueTotalStr: String(bill?.estimate ?? suggestedCourt),
     carryInStr: String(bill?.carry_in ?? 0),
     appliedCredits: existingApplied.map((c) => ({ ...c })),
-    selectedMainIds:
-      currentDueMemberIds.length > 0
-        ? currentDueMemberIds
-        : mainMembers.map((m) => m.member_id),
+    selectedMainIds,
+    newMemberIds: initialNewMemberIds,
     schedCourts: String(settings?.default_court_count || 2),
     schedOnlyFromToday: activeMonth === todayStr.slice(0, 7),
   };
@@ -151,6 +163,7 @@ export function IssueMonthlyBillModal({
     initial.appliedCredits
   );
   const [selectedMainIds, setSelectedMainIds] = useState<string[]>(initial.selectedMainIds);
+  const [newMemberIds, setNewMemberIds] = useState<string[]>(initial.newMemberIds);
   const [memberSearch, setMemberSearch] = useState('');
   const [includeSchedule, setIncludeSchedule] = useState(false);
   const [schedWeekdays, setSchedWeekdays] = useState<number[]>([1, 3, 5]);
@@ -240,6 +253,7 @@ export function IssueMonthlyBillModal({
       manualVenueTotal: Number(manualVenueTotalStr) || 0,
       carryIn: Number(carryInStr) || 0,
       memberIds: selectedMainIds,
+      newMemberIds,
       appliedCredits,
       roundingUnit: settings?.rounding_unit || 1000,
       actualCost: bill?.actual_cost || 0,
@@ -256,6 +270,7 @@ export function IssueMonthlyBillModal({
     manualVenueTotalStr,
     carryInStr,
     selectedMainIds,
+    newMemberIds,
     appliedCredits,
     settings?.rounding_unit,
     bill?.actual_cost,
@@ -298,6 +313,7 @@ export function IssueMonthlyBillModal({
         month: activeMonth,
         estimate: issuePreview.venueTotal,
         memberIds: selectedMainIds,
+        newMemberIds: newMemberIds.filter((id) => selectedMainIds.includes(id)),
         courtFee: issuePreview.courtFee,
         shuttleTubeQty: issuePreview.shuttleTubeQty,
         shuttleTubePrice: issuePreview.shuttleTubePrice,
@@ -727,17 +743,31 @@ export function IssueMonthlyBillModal({
                 3. Chọn thành viên đóng tháng ({selectedMainIds.length}/{activeMembers.length})
               </label>
               <p className="text-[11px] text-slate-500">
-                Người được tích thành <strong>Thành viên chính</strong>, bỏ tích tự chuyển sang{' '}
-                <strong>Vãng lai</strong>.
+                Tích chọn = <strong>Chính</strong>. Bấm nhãn <strong>Cũ / Mới</strong> để tách{' '}
+                <em>Người mới</em> (không gánh thêm giờ &amp; không chia quỹ T.trước).
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setSelectedMainIds(mainMembers.map((m) => m.member_id))}
-              className="text-[11px] font-semibold text-[#1d5fa7] hover:underline cursor-pointer"
-            >
-              Chỉ chọn Chính hiện tại
-            </button>
+            <div className="flex items-center gap-2">
+              {(monthlyBill?.prevMonthMemberIds?.length ?? 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const prevSet = new Set(monthlyBill?.prevMonthMemberIds || []);
+                    setNewMemberIds(selectedMainIds.filter((id) => !prevSet.has(id)));
+                  }}
+                  className="text-[11px] font-semibold text-violet-700 hover:underline cursor-pointer"
+                >
+                  Gợi ý người mới
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedMainIds(mainMembers.map((m) => m.member_id))}
+                className="text-[11px] font-semibold text-[#1d5fa7] hover:underline cursor-pointer"
+              >
+                Chỉ chọn Chính hiện tại
+              </button>
+            </div>
           </div>
 
           <div className="relative">
@@ -754,6 +784,7 @@ export function IssueMonthlyBillModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-48 overflow-y-auto pr-0.5">
             {filteredIssueMembers.map((m) => {
               const isChecked = selectedMainIds.includes(m.member_id);
+              const isNew = newMemberIds.includes(m.member_id);
               const wasMain = m.type === 'MAIN';
               const badge =
                 !wasMain && isChecked
@@ -765,33 +796,62 @@ export function IssueMonthlyBillModal({
                   : { text: 'Vãng lai', cls: 'bg-slate-100 text-slate-500' };
 
               return (
-                <label
+                <div
                   key={m.member_id}
-                  className={`flex items-center justify-between gap-2 text-xs font-semibold px-2.5 py-2 rounded-lg border cursor-pointer transition ${
+                  className={`flex items-center justify-between gap-1.5 text-xs font-semibold px-2.5 py-2 rounded-lg border transition ${
                     isChecked
                       ? 'bg-sky-50/70 border-sky-200 text-slate-900'
                       : 'bg-slate-50 border-slate-200/70 text-slate-600'
                   }`}
                 >
-                  <span className="flex items-center gap-2 min-w-0">
+                  <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
                     <input
                       type="checkbox"
                       checked={isChecked}
-                      onChange={() =>
+                      onChange={() => {
                         setSelectedMainIds((prev) =>
                           prev.includes(m.member_id)
                             ? prev.filter((id) => id !== m.member_id)
                             : [...prev, m.member_id]
-                        )
-                      }
+                        );
+                        if (isChecked) {
+                          setNewMemberIds((prev) => prev.filter((id) => id !== m.member_id));
+                        }
+                      }}
                       className="accent-[#113b66] shrink-0"
                     />
                     <span className="truncate">{m.name}</span>
-                  </span>
-                  <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${badge.cls}`}>
-                    {badge.text}
-                  </span>
-                </label>
+                  </label>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {isChecked && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNewMemberIds((prev) =>
+                            prev.includes(m.member_id)
+                              ? prev.filter((id) => id !== m.member_id)
+                              : [...prev, m.member_id]
+                          )
+                        }
+                        title={
+                          isNew
+                            ? 'Người mới: chỉ tính Sân+Cầu tháng này (bấm để chuyển sang Cũ)'
+                            : 'Người cũ: có chia thêm giờ & quỹ tháng trước (bấm để chuyển sang Mới)'
+                        }
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded cursor-pointer border ${
+                          isNew
+                            ? 'bg-violet-600 text-white border-violet-600'
+                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {isNew ? 'Mới' : 'Cũ'}
+                      </button>
+                    )}
+                    <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${badge.cls}`}>
+                      {badge.text}
+                    </span>
+                  </div>
+                </div>
               );
             })}
           </div>
@@ -929,12 +989,32 @@ export function IssueMonthlyBillModal({
 
         {/* Preview kết quả chia */}
         <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs space-y-2">
-          <div className="flex items-center justify-between font-semibold text-slate-700">
-            <span>Mỗi người phần gốc:</span>
-            <span className="text-sm font-extrabold text-emerald-800">
-              {formatVND(issuePreview.perMember)} / người
-            </span>
-          </div>
+          {issuePreview.newMemberCount > 0 && issuePreview.oldMemberCount > 0 ? (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between font-semibold text-slate-700">
+                <span>Thành viên cũ ({issuePreview.oldMemberCount} người):</span>
+                <span className="text-sm font-extrabold text-emerald-800">
+                  {formatVND(issuePreview.perOldMember)} / người
+                </span>
+              </div>
+              <div className="flex items-center justify-between font-semibold text-violet-800">
+                <span>Thành viên mới ({issuePreview.newMemberCount} người):</span>
+                <span className="text-sm font-extrabold text-violet-700">
+                  {formatVND(issuePreview.perNewMember)} / người
+                </span>
+              </div>
+              <p className="text-[10px] text-slate-500">
+                Người mới chỉ tính phần Sân + Cầu tháng này (không gánh thêm giờ &amp; không chia quỹ T.trước).
+              </p>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between font-semibold text-slate-700">
+              <span>Mỗi người phần gốc:</span>
+              <span className="text-sm font-extrabold text-emerald-800">
+                {formatVND(issuePreview.perMember)} / người
+              </span>
+            </div>
+          )}
           <div className="flex items-center justify-between text-[11px] text-slate-600">
             <span>Tổng thực thu về Thủ quỹ:</span>
             <span className="font-bold text-slate-900">

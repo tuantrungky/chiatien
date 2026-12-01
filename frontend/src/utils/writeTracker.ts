@@ -24,6 +24,7 @@ const ACTION_VERBS: Record<string, string> = {
   updateScheduleDay: 'Đang cập nhật lịch ngày lên',
   issueMonthlyBill: 'Đang phát hành hóa đơn tháng lên',
   saveMonthlyContributions: 'Đang lưu danh sách góp cầu lên',
+  saveMonthlyFundTransactions: 'Đang lưu sổ thu chi quỹ lên',
   markDuePaid: 'Đang gạch nợ tiền cầu tháng lên',
   closeMonth: 'Đang chốt hóa đơn tháng lên',
   upsertMember: 'Đang lưu thông tin thành viên lên',

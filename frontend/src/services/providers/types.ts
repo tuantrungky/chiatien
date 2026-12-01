@@ -21,6 +21,7 @@ import type {
   ParseBillAIResponse,
   PeriodType,
   SaveMonthlyContributionsPayload,
+  SaveMonthlyFundTransactionsPayload,
   ScheduleData,
   ScheduleDay,
   SeparatedDebtsData,
@@ -158,6 +159,10 @@ export interface DataProvider {
   saveMonthlyContributions(
     idToken: string,
     payload: SaveMonthlyContributionsPayload
+  ): Promise<MonthlyBillData>;
+  saveMonthlyFundTransactions(
+    idToken: string,
+    payload: SaveMonthlyFundTransactionsPayload
   ): Promise<MonthlyBillData>;
   markDuePaid(
     idToken: string,

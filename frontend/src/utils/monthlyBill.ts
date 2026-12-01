@@ -46,6 +46,7 @@ export interface DetailedMonthlyBillInput {
   manualVenueTotal?: number;
   carryIn: number;
   memberIds: string[];
+  newMemberIds?: string[];
   appliedCredits?: ShuttleContributionItem[];
   roundingUnit?: number;
   actualCost?: number;
@@ -54,6 +55,7 @@ export interface DetailedMonthlyBillInput {
 
 export interface DetailedMemberDueLine {
   memberId: string;
+  isNewMember: boolean;
   baseAmount: number;
   creditAmount: number;
   netAmount: number;
@@ -77,6 +79,10 @@ export interface DetailedMonthlyBillResult {
   toCollect: number;
   grossToDistribute: number;
   memberCount: number;
+  newMemberCount: number;
+  oldMemberCount: number;
+  perNewMember: number;
+  perOldMember: number;
   perMember: number;
   billedTotal: number;
   memberDues: DetailedMemberDueLine[];
@@ -192,17 +198,46 @@ export function calculateDetailedMonthlyBill(
 
   const toCollect = Math.max(0, venueTotal - carryIn);
   const grossToDistribute = Math.max(0, venueTotal + startOfMonthCreditsTotal - carryIn);
-  const perMember =
-    memberCount > 0 && grossToDistribute > 0
-      ? Math.ceil(grossToDistribute / memberCount / unit) * unit
-      : 0;
+  const newMemberIdSet = new Set((input.newMemberIds || []).filter((id) => memberIdSet.has(id)));
+  const newMemberCount = newMemberIdSet.size;
+  const oldMemberCount = memberCount - newMemberCount;
+  const baseMonthCost = Math.max(0, venueTotal - prevOvertimeFee + startOfMonthCreditsTotal);
+
+  let perNewMember = 0;
+  let perOldMember = 0;
+  let perMember = 0;
+
+  if (newMemberCount > 0 && oldMemberCount > 0) {
+    perNewMember =
+      baseMonthCost > 0 ? Math.ceil(baseMonthCost / memberCount / unit) * unit : 0;
+    const oldPool = Math.max(
+      0,
+      baseMonthCost - perNewMember * newMemberCount + prevOvertimeFee - carryIn
+    );
+    perOldMember = oldPool > 0 ? Math.ceil(oldPool / oldMemberCount / unit) * unit : 0;
+    perMember = perOldMember;
+  } else if (newMemberCount === memberCount && memberCount > 0) {
+    perNewMember =
+      grossToDistribute > 0 ? Math.ceil(grossToDistribute / memberCount / unit) * unit : 0;
+    perOldMember = 0;
+    perMember = perNewMember;
+  } else {
+    perNewMember = 0;
+    perOldMember =
+      memberCount > 0 && grossToDistribute > 0
+        ? Math.ceil(grossToDistribute / memberCount / unit) * unit
+        : 0;
+    perMember = perOldMember;
+  }
 
   let billedTotal = 0;
   const carryOverCredits: ShuttleContributionItem[] = [];
   const memberDues: DetailedMemberDueLine[] = memberIds.map((memberId) => {
+    const isNewMember = newMemberIdSet.has(memberId);
+    const baseAmount = isNewMember ? perNewMember : perOldMember;
     const creditAmount = creditByMember.get(memberId) || 0;
-    const netAmount = Math.max(0, perMember - creditAmount);
-    const remainingCredit = creditAmount > perMember ? creditAmount - perMember : 0;
+    const netAmount = Math.max(0, baseAmount - creditAmount);
+    const remainingCredit = creditAmount > baseAmount ? creditAmount - baseAmount : 0;
     billedTotal += netAmount;
     let creditNote = '';
     if (creditAmount > 0) {
@@ -222,7 +257,8 @@ export function calculateDetailedMonthlyBill(
     }
     return {
       memberId,
-      baseAmount: perMember,
+      isNewMember,
+      baseAmount,
       creditAmount,
       netAmount,
       remainingCredit,
@@ -250,6 +286,10 @@ export function calculateDetailedMonthlyBill(
     toCollect,
     grossToDistribute,
     memberCount,
+    newMemberCount,
+    oldMemberCount,
+    perNewMember,
+    perOldMember,
     perMember,
     billedTotal,
     memberDues,

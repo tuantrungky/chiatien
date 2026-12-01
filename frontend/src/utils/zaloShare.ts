@@ -45,11 +45,22 @@ export function buildMonthlyBillZaloMessage(params: {
       `• Dư/thiếu T.trước: ${bill.carry_in >= 0 ? '+' : ''}${formatVND(bill.carry_in)}`
     );
   }
+  let newMemberIdSet = new Set<string>();
+  let perNewMember = 0;
+  let perOldMember = 0;
   if (bill.bill_detail) {
     try {
       const detail = JSON.parse(bill.bill_detail) as {
         refundCredits?: Array<{ member_name?: string; member_id: string; amount: number }>;
+        newMemberIds?: string[];
+        perNewMember?: number;
+        perOldMember?: number;
       };
+      if (Array.isArray(detail.newMemberIds)) {
+        newMemberIdSet = new Set(detail.newMemberIds);
+      }
+      perNewMember = Number(detail.perNewMember) || 0;
+      perOldMember = Number(detail.perOldMember) || 0;
       if (Array.isArray(detail.refundCredits) && detail.refundCredits.length > 0) {
         const listStr = detail.refundCredits
           .map((r) => `${r.member_name || r.member_id} (${formatVND(r.amount)})`)
@@ -60,7 +71,12 @@ export function buildMonthlyBillZaloMessage(params: {
       // ignore invalid JSON
     }
   }
-  lines.push(`• Phần gốc mỗi người: ${formatVND(bill.per_member)}`);
+  if (newMemberIdSet.size > 0 && perNewMember > 0 && perOldMember > 0) {
+    lines.push(`• Phần gốc thành viên cũ: ${formatVND(perOldMember)}`);
+    lines.push(`• Phần gốc thành viên mới: ${formatVND(perNewMember)}`);
+  } else {
+    lines.push(`• Phần gốc mỗi người: ${formatVND(bill.per_member)}`);
+  }
 
   const unpaid = dues.filter((d) => !d.is_paid && d.amount > 0);
   if (unpaid.length === 0) {
@@ -70,8 +86,9 @@ export function buildMonthlyBillZaloMessage(params: {
     lines.push(`📋 Danh sách chưa đóng (${unpaid.length} người):`);
     unpaid.forEach((d, idx) => {
       const hasCredit = (d.credit_amount ?? 0) > 0;
+      const newTag = d.is_new_member || newMemberIdSet.has(d.member_id) ? ' [Mới]' : '';
       const creditNote = hasCredit ? ` (đã trừ ${formatVND(d.credit_amount ?? 0)} góp cầu)` : '';
-      lines.push(`${idx + 1}. ${d.member_name}: ${formatVND(d.amount)}${creditNote}`);
+      lines.push(`${idx + 1}. ${d.member_name}${newTag}: ${formatVND(d.amount)}${creditNote}`);
     });
   }
 
