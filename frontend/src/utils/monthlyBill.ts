@@ -2,14 +2,17 @@
  * monthlyBill.ts
  * Công thức hóa đơn tháng cầu lông:
  * - Tổng tiền chủ sân = Tiền sân + (SL ống cầu * Giá/ống) + Tiền thêm giờ tháng trước (hoặc sửa tay)
- * - Trừ tiền góp ống cầu tháng trước cho người góp:
- *   grossToDistribute = max(0, venueTotal + appliedCreditsTotal - carryIn)
+ * - Góp ống cầu:
+ *   + Góp đầu tháng (START_OF_MONTH): cộng dồn vào tiền sân chia đều rồi trừ lại cho người góp.
+ *   + Góp tháng trước (PREV_MONTH): KHÔNG cộng dồn vào tiền sân, trừ thẳng vào tiền đóng tháng này của người góp.
+ * - Công thức chia:
+ *   grossToDistribute = max(0, venueTotal + startOfMonthCreditsTotal - carryIn)
  *   perMember = ceil(grossToDistribute / memberCount / roundingUnit) * roundingUnit
  *   netDue[member] = max(0, perMember - credit[member])
- * - Dư ra tháng sau = dư vào + đã chia (sum netDue) + phí vãng lai đã thu - chi thực tế
+ * - Dư ra tháng sau = dư vào + đã chia (sum netDue) + phí vãng lai đã thu - chi thực tế - hoàn riêng
  */
 
-import type { ShuttleContributionItem } from '../types';
+import type { ShuttleContributionItem, ShuttleContributionTiming } from '../types';
 
 export interface MonthlyBillCalculationInput {
   estimate: number;
@@ -69,6 +72,8 @@ export interface DetailedMonthlyBillResult {
   venueTotal: number;
   carryIn: number;
   appliedCreditsTotal: number;
+  startOfMonthCreditsTotal: number;
+  prevMonthCreditsTotal: number;
   toCollect: number;
   grossToDistribute: number;
   memberCount: number;
@@ -139,13 +144,23 @@ export function calculateDetailedMonthlyBill(
   const creditNotesByMember = new Map<string, string[]>();
   const refundByMember = new Map<string, { name: string; amount: number; notes: string[] }>();
   let appliedCreditsTotal = 0;
+  let startOfMonthCreditsTotal = 0;
+  let prevMonthCreditsTotal = 0;
 
   for (const cr of input.appliedCredits || []) {
     const amt = Math.max(0, Math.round(Number(cr.amount) || 0));
     if (!cr.member_id || amt <= 0) continue;
+    const timing: ShuttleContributionTiming =
+      cr.contribution_timing === 'PREV_MONTH' ? 'PREV_MONTH' : 'START_OF_MONTH';
     appliedCreditsTotal += amt;
+    if (timing === 'PREV_MONTH') {
+      prevMonthCreditsTotal += amt;
+    } else {
+      startOfMonthCreditsTotal += amt;
+    }
     creditByMember.set(cr.member_id, (creditByMember.get(cr.member_id) || 0) + amt);
-    const label = `${cr.tube_qty > 0 ? `${cr.tube_qty} ống` : 'góp cầu'} (${amt.toLocaleString('vi-VN')}đ)`;
+    const timingLabel = timing === 'PREV_MONTH' ? 'góp tháng trước' : 'góp đầu tháng';
+    const label = `${cr.tube_qty > 0 ? `${cr.tube_qty} ống` : 'góp cầu'} - ${timingLabel} (${amt.toLocaleString('vi-VN')}đ)`;
     const existing = creditNotesByMember.get(cr.member_id) || [];
     existing.push(cr.note ? `${cr.note} - ${label}` : label);
     creditNotesByMember.set(cr.member_id, existing);
@@ -176,7 +191,7 @@ export function calculateDetailedMonthlyBill(
   const refundCreditsTotal = refundCredits.reduce((s, r) => s + r.amount, 0);
 
   const toCollect = Math.max(0, venueTotal - carryIn);
-  const grossToDistribute = Math.max(0, venueTotal + appliedCreditsTotal - carryIn);
+  const grossToDistribute = Math.max(0, venueTotal + startOfMonthCreditsTotal - carryIn);
   const perMember =
     memberCount > 0 && grossToDistribute > 0
       ? Math.ceil(grossToDistribute / memberCount / unit) * unit
@@ -200,6 +215,7 @@ export function calculateDetailedMonthlyBill(
           tube_qty: 0,
           unit_price: 0,
           amount: remainingCredit,
+          contribution_timing: 'PREV_MONTH',
           note: 'Dư góp cầu tháng trước chuyển sang',
         });
       }
@@ -229,6 +245,8 @@ export function calculateDetailedMonthlyBill(
     venueTotal,
     carryIn,
     appliedCreditsTotal,
+    startOfMonthCreditsTotal,
+    prevMonthCreditsTotal,
     toCollect,
     grossToDistribute,
     memberCount,

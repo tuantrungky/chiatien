@@ -9,6 +9,7 @@ export type DrinkingVenueType = 'RESTAURANT' | 'HOME';
 export type SessionItemKind = 'BILL' | 'ITEM';
 export type ScheduleStatus = 'PLANNED' | 'DONE' | 'CANCELLED';
 export type MonthlyBillStatus = 'OPEN' | 'CLOSED';
+export type ShuttleContributionTiming = 'START_OF_MONTH' | 'PREV_MONTH';
 export type PaymentMethod = 'VIETQR' | 'CASH' | 'BANK_TRANSFER';
 export type EditorRole = 'ADMIN' | 'EDITOR' | 'MEMBER';
 export type PeriodType = 'WEEK' | 'MONTH' | 'QUARTER' | 'YEAR' | 'ALL';
@@ -136,6 +137,7 @@ export interface ShuttleContributionItem {
   tube_qty: number;
   unit_price: number;
   amount: number;
+  contribution_timing?: ShuttleContributionTiming;
   note?: string;
   created_at?: string;
 }
@@ -146,6 +148,8 @@ export interface MonthlyBillDetail {
   carryInOverride?: boolean;
   carryOutOverride?: number | null;
   appliedCredits?: ShuttleContributionItem[];
+  startOfMonthCreditsTotal?: number;
+  prevMonthCreditsTotal?: number;
   refundCredits?: ShuttleContributionItem[];
   refundCreditsTotal?: number;
   note?: string;
@@ -669,6 +673,7 @@ export interface SaveMonthlyContributionsPayload {
     tube_qty: number;
     unit_price: number;
     amount?: number;
+    contribution_timing?: ShuttleContributionTiming;
     note?: string;
   }>;
 }

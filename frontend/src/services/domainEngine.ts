@@ -40,6 +40,7 @@ import type {
   SettingsMap,
   Settlement,
   ShuttleContributionItem,
+  ShuttleContributionTiming,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
@@ -119,7 +120,8 @@ export function parseContributionsSafe(raw?: string): ShuttleContributionItem[] 
 export function normalizeContributionsList(
   rawList: unknown,
   membersMap: Map<string, Member>,
-  now = nowIsoVN()
+  now = nowIsoVN(),
+  defaultTiming?: ShuttleContributionTiming
 ): ShuttleContributionItem[] {
   if (!Array.isArray(rawList)) return [];
   const out: ShuttleContributionItem[] = [];
@@ -138,6 +140,15 @@ export function normalizeContributionsList(
     const mName = String(
       it.member_name || it.memberName || membersMap.get(mId)?.name || mId
     ).trim();
+    const rawTiming = String(it.contribution_timing ?? it.contributionTiming ?? '')
+      .trim()
+      .toUpperCase();
+    const timing: ShuttleContributionTiming | undefined =
+      rawTiming === 'PREV_MONTH'
+        ? 'PREV_MONTH'
+        : rawTiming === 'START_OF_MONTH'
+        ? 'START_OF_MONTH'
+        : defaultTiming;
     out.push({
       id: String(it.id || `${generateEntityId('CNT', String(idx))}`),
       member_id: mId,
@@ -145,6 +156,7 @@ export function normalizeContributionsList(
       tube_qty: qty,
       unit_price: unitPrice,
       amount,
+      ...(timing ? { contribution_timing: timing } : {}),
       note: String(it.note || '').trim(),
       created_at: String(it.created_at || now),
     });
@@ -581,8 +593,18 @@ export function buildMonthlyBillData(
       membersMap
     ),
     prevMonthContributions: [
-      ...normalizeContributionsList(parseContributionsSafe(prevRow?.shuttle_contributions), membersMap),
-      ...normalizeContributionsList(parseContributionsSafe(prevRow?.carry_over_credits), membersMap),
+      ...normalizeContributionsList(
+        parseContributionsSafe(prevRow?.shuttle_contributions),
+        membersMap,
+        nowIsoVN(),
+        'PREV_MONTH'
+      ),
+      ...normalizeContributionsList(
+        parseContributionsSafe(prevRow?.carry_over_credits),
+        membersMap,
+        nowIsoVN(),
+        'PREV_MONTH'
+      ),
     ],
     refundCredits,
   };
@@ -2571,6 +2593,7 @@ export function planIssueMonthlyBill(
     ...c,
     id: `CARRY_${targetMonth}_${c.member_id}`,
     member_name: membersMap.get(c.member_id)?.name || c.member_id,
+    contribution_timing: 'PREV_MONTH',
     note: `Dư góp cầu T${targetMonth.slice(5, 7)} chuyển sang`,
     created_at: now,
   }));
@@ -2605,6 +2628,8 @@ export function planIssueMonthlyBill(
     bill_detail: JSON.stringify({
       ...(payload.billDetail || {}),
       appliedCredits,
+      startOfMonthCreditsTotal: detailed.startOfMonthCreditsTotal,
+      prevMonthCreditsTotal: detailed.prevMonthCreditsTotal,
       refundCredits,
       refundCreditsTotal: detailed.refundCreditsTotal,
     }),

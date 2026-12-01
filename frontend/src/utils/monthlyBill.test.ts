@@ -178,4 +178,107 @@ describe('monthlyBill', () => {
     // carryOut = carryIn(0) + billedTotal(2.000.000) + guestIncome(200.000) - actualCost(1.600.000) - refundCreditsTotal(400.000) = 200.000
     expect(res.carryOut).toBe(200000);
   });
+
+  it('Góp tháng trước (PREV_MONTH) KHÔNG cộng dồn vào tiền sân, chỉ trừ thẳng vào người góp', () => {
+    // Tiền sân = 2.000.000đ cho 4 người -> phần gốc 500.000đ/người (không cộng 400k của Tuấn vào tiền sân)
+    // Tuấn đóng: 500k - 400k = 100k; 3 người còn lại đóng 500k -> billedTotal = 1.600.000đ
+    const res = calculateDetailedMonthlyBill({
+      courtFee: 2000000,
+      shuttleTubeQty: 0,
+      shuttleTubePrice: 0,
+      prevOvertimeFee: 0,
+      carryIn: 0,
+      actualCost: 2000000,
+      memberIds: ['TUAN', 'THAO', 'CHUNG', 'QUYEN'],
+      appliedCredits: [
+        {
+          id: 'C_PREV',
+          member_id: 'TUAN',
+          member_name: 'Tuấn',
+          tube_qty: 2,
+          unit_price: 200000,
+          amount: 400000,
+          contribution_timing: 'PREV_MONTH',
+        },
+      ],
+      roundingUnit: 1000,
+    });
+
+    expect(res.startOfMonthCreditsTotal).toBe(0);
+    expect(res.prevMonthCreditsTotal).toBe(400000);
+    expect(res.grossToDistribute).toBe(2000000);
+    expect(res.perMember).toBe(500000);
+    expect(res.billedTotal).toBe(1600000);
+    expect(res.memberDues.find((d) => d.memberId === 'TUAN')?.netAmount).toBe(100000);
+    expect(res.memberDues.find((d) => d.memberId === 'THAO')?.netAmount).toBe(500000);
+    expect(res.carryOut).toBe(-400000);
+  });
+
+  it('Kết hợp góp đầu tháng (+tiền sân) và góp tháng trước (trừ thẳng) trong cùng kỳ', () => {
+    // Tiền sân = 2.000.000đ; Tuấn góp đầu tháng 400k (+vào tiền sân -> 2.400.000 / 4 = 600k/người)
+    // Thảo góp tháng trước 200k (không cộng vào tiền sân -> vẫn 600k/người, Thảo trừ 200k còn 400k)
+    const res = calculateDetailedMonthlyBill({
+      courtFee: 2000000,
+      shuttleTubeQty: 0,
+      shuttleTubePrice: 0,
+      prevOvertimeFee: 0,
+      carryIn: 0,
+      memberIds: ['TUAN', 'THAO', 'CHUNG', 'QUYEN'],
+      appliedCredits: [
+        {
+          id: 'C_START',
+          member_id: 'TUAN',
+          tube_qty: 1,
+          unit_price: 400000,
+          amount: 400000,
+          contribution_timing: 'START_OF_MONTH',
+        },
+        {
+          id: 'C_PREV',
+          member_id: 'THAO',
+          tube_qty: 1,
+          unit_price: 200000,
+          amount: 200000,
+          contribution_timing: 'PREV_MONTH',
+        },
+      ],
+      roundingUnit: 1000,
+    });
+
+    expect(res.startOfMonthCreditsTotal).toBe(400000);
+    expect(res.prevMonthCreditsTotal).toBe(200000);
+    expect(res.grossToDistribute).toBe(2400000);
+    expect(res.perMember).toBe(600000);
+    expect(res.memberDues.find((d) => d.memberId === 'TUAN')?.netAmount).toBe(200000);
+    expect(res.memberDues.find((d) => d.memberId === 'THAO')?.netAmount).toBe(400000);
+    expect(res.memberDues.find((d) => d.memberId === 'CHUNG')?.netAmount).toBe(600000);
+    expect(res.billedTotal).toBe(1800000);
+  });
+
+  it('Dư góp cầu chuyển sang tháng sau luôn gắn contribution_timing = PREV_MONTH', () => {
+    const res = calculateDetailedMonthlyBill({
+      courtFee: 1000000,
+      shuttleTubeQty: 0,
+      shuttleTubePrice: 0,
+      prevOvertimeFee: 0,
+      carryIn: 0,
+      memberIds: ['TUAN', 'THAO', 'CHUNG', 'QUYEN'],
+      appliedCredits: [
+        {
+          id: 'C1',
+          member_id: 'TUAN',
+          tube_qty: 3,
+          unit_price: 250000,
+          amount: 750000,
+          contribution_timing: 'PREV_MONTH',
+        },
+      ],
+      roundingUnit: 1000,
+    });
+
+    expect(res.perMember).toBe(250000);
+    expect(res.carryOverCredits).toHaveLength(1);
+    expect(res.carryOverCredits[0].amount).toBe(500000);
+    expect(res.carryOverCredits[0].contribution_timing).toBe('PREV_MONTH');
+  });
 });

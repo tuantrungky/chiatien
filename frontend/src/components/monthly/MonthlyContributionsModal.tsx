@@ -42,7 +42,10 @@ export function MonthlyContributionsModal({
 
   const [contribDrafts, setContribDrafts] = useState<ShuttleContributionItem[]>(() => {
     if (contributions.length > 0) {
-      return contributions.map((c) => ({ ...c }));
+      return contributions.map((c) => ({
+        ...c,
+        contribution_timing: c.contribution_timing || ('PREV_MONTH' as const),
+      }));
     }
     const first = mainMembers[0] || activeMembers[0];
     return first
@@ -54,6 +57,7 @@ export function MonthlyContributionsModal({
             tube_qty: 1,
             unit_price: 250000,
             amount: 250000,
+            contribution_timing: 'PREV_MONTH' as const,
             note: '',
           },
         ]
@@ -73,6 +77,7 @@ export function MonthlyContributionsModal({
         tube_qty: 1,
         unit_price: 250000,
         amount: 250000,
+        contribution_timing: 'PREV_MONTH',
         note: '',
       },
     ]);
@@ -164,6 +169,43 @@ export function MonthlyContributionsModal({
                   aria-label="Xóa người góp cầu"
                 >
                   <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setContribDrafts((prev) =>
+                      prev.map((it, i) =>
+                        i === idx ? { ...it, contribution_timing: 'PREV_MONTH' } : it
+                      )
+                    )
+                  }
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                    (c.contribution_timing || 'PREV_MONTH') === 'PREV_MONTH'
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Góp tháng trước (trừ T.sau)
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setContribDrafts((prev) =>
+                      prev.map((it, i) =>
+                        i === idx ? { ...it, contribution_timing: 'START_OF_MONTH' } : it
+                      )
+                    )
+                  }
+                  className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                    c.contribution_timing === 'START_OF_MONTH'
+                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Góp đầu tháng (+tiền sân)
                 </button>
               </div>
 

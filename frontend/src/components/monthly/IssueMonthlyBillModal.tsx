@@ -84,7 +84,15 @@ function buildInitialIssueState(
 
   const hasSavedCredits = Array.isArray(parsedDetail.appliedCredits);
   const existingApplied =
-    dues.length > 0 || hasSavedCredits ? parsedDetail.appliedCredits || [] : prevMonthContributions;
+    dues.length > 0 || hasSavedCredits
+      ? (parsedDetail.appliedCredits || []).map((c) => ({
+          ...c,
+          contribution_timing: c.contribution_timing || ('START_OF_MONTH' as const),
+        }))
+      : prevMonthContributions.map((c) => ({
+          ...c,
+          contribution_timing: c.contribution_timing || ('PREV_MONTH' as const),
+        }));
 
   const currentDueMemberIds = dues.map((d) => d.member_id);
 
@@ -266,6 +274,7 @@ export function IssueMonthlyBillModal({
         tube_qty: 1,
         unit_price: 250000,
         amount: 250000,
+        contribution_timing: 'START_OF_MONTH',
         note: 'Góp ống cầu',
       },
     ]);
@@ -520,9 +529,15 @@ export function IssueMonthlyBillModal({
 
         {/* 2. Dư / thiếu tháng trước & Trừ tiền góp ống cầu */}
         <div className="rounded-2xl bg-amber-50/50 border border-amber-200 p-3.5 space-y-3">
-          <span className="block text-xs font-bold text-slate-800">
-            2. Bù trừ &amp; Khấu trừ người góp ống cầu tháng trước
-          </span>
+          <div>
+            <span className="block text-xs font-bold text-slate-800">
+              2. Bù trừ &amp; Người góp ống cầu
+            </span>
+            <p className="text-[11px] text-slate-500 mt-0.5 leading-snug">
+              <strong>Góp đầu tháng:</strong> cộng dồn vào tiền sân chia đều rồi trừ lại cho người góp.{' '}
+              <strong>Góp tháng trước:</strong> không cộng dồn vào tiền sân, trừ thẳng vào tiền đóng tháng này.
+            </p>
+          </div>
 
           <div>
             <label className="block text-[11px] font-semibold text-slate-600 mb-1">
@@ -590,6 +605,43 @@ export function IssueMonthlyBillModal({
                         aria-label="Xóa dòng trừ góp cầu"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAppliedCredits((prev) =>
+                            prev.map((it, i) =>
+                              i === idx ? { ...it, contribution_timing: 'START_OF_MONTH' } : it
+                            )
+                          )
+                        }
+                        className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                          (cr.contribution_timing || 'START_OF_MONTH') === 'START_OF_MONTH'
+                            ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        Góp đầu tháng (+tiền sân)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAppliedCredits((prev) =>
+                            prev.map((it, i) =>
+                              i === idx ? { ...it, contribution_timing: 'PREV_MONTH' } : it
+                            )
+                          )
+                        }
+                        className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                          cr.contribution_timing === 'PREV_MONTH'
+                            ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                            : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        Góp tháng trước (trừ thẳng)
                       </button>
                     </div>
 
@@ -890,6 +942,18 @@ export function IssueMonthlyBillModal({
               {formatVND(issuePreview.toCollect)})
             </span>
           </div>
+          {issuePreview.startOfMonthCreditsTotal > 0 && (
+            <div className="flex items-center justify-between text-[11px] text-emerald-800">
+              <span>Cộng dồn góp cầu đầu tháng:</span>
+              <span className="font-bold">+{formatVND(issuePreview.startOfMonthCreditsTotal)}</span>
+            </div>
+          )}
+          {issuePreview.prevMonthCreditsTotal > 0 && (
+            <div className="flex items-center justify-between text-[11px] text-blue-800">
+              <span>Trừ góp cầu tháng trước (không cộng dồn):</span>
+              <span className="font-bold">-{formatVND(issuePreview.prevMonthCreditsTotal)}</span>
+            </div>
+          )}
           {issuePreview.memberDues.some((d) => d.creditAmount > 0) && (
             <div className="pt-1 border-t border-emerald-200/80 space-y-1">
               {issuePreview.memberDues

@@ -223,6 +223,8 @@ export default function App() {
                     sessions={sessions}
                     members={bootstrap.members}
                     settings={bootstrap.settings}
+                    treasurer={treasurer}
+                    onOpenQr={setQrModalData}
                     onRefreshAll={refreshAll}
                     onCheckInPlan={handleCheckInPlan}
                     onEditSession={handleEditSession}

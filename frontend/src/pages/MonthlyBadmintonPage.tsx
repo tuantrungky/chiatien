@@ -92,6 +92,17 @@ export function MonthlyBadmintonPage({
   }, [members]);
 
   const bill = monthlyBill?.bill;
+  const parsedBillDetail = useMemo(() => {
+    if (!bill?.bill_detail) return null;
+    try {
+      return JSON.parse(bill.bill_detail) as {
+        startOfMonthCreditsTotal?: number;
+        prevMonthCreditsTotal?: number;
+      };
+    } catch {
+      return null;
+    }
+  }, [bill?.bill_detail]);
   const dues = monthlyBill?.dues || [];
   const contributions = useMemo(() => {
     if (monthlyBill?.contributions && monthlyBill.contributions.length > 0) {
@@ -316,8 +327,22 @@ export function MonthlyBadmintonPage({
                   {formatVND(bill?.carry_in ?? 0)}
                 </p>
                 {(bill?.applied_credits_total ?? 0) > 0 && (
-                  <p className="text-[10px] text-blue-700 font-semibold mt-0.5">
-                    Trừ góp cầu: {formatVND(bill?.applied_credits_total ?? 0)}
+                  <p className="text-[10px] text-blue-700 font-semibold mt-0.5 leading-snug">
+                    {parsedBillDetail &&
+                    ((parsedBillDetail.startOfMonthCreditsTotal ?? 0) > 0 ||
+                      (parsedBillDetail.prevMonthCreditsTotal ?? 0) > 0) ? (
+                      <>
+                        {(parsedBillDetail.startOfMonthCreditsTotal ?? 0) > 0 &&
+                          `Góp đầu tháng +${formatVND(parsedBillDetail.startOfMonthCreditsTotal ?? 0)}`}
+                        {(parsedBillDetail.startOfMonthCreditsTotal ?? 0) > 0 &&
+                          (parsedBillDetail.prevMonthCreditsTotal ?? 0) > 0 &&
+                          ' • '}
+                        {(parsedBillDetail.prevMonthCreditsTotal ?? 0) > 0 &&
+                          `Trừ T.trước -${formatVND(parsedBillDetail.prevMonthCreditsTotal ?? 0)}`}
+                      </>
+                    ) : (
+                      `Trừ góp cầu: ${formatVND(bill?.applied_credits_total ?? 0)}`
+                    )}
                   </p>
                 )}
               </div>
@@ -431,12 +456,27 @@ export function MonthlyBadmintonPage({
                     className="flex items-center justify-between gap-2 rounded-xl bg-amber-50/60 border border-amber-100 px-3 py-2 text-xs"
                   >
                     <div className="min-w-0">
-                      <p className="font-bold text-slate-900">
-                        {c.member_name || membersMap.get(c.member_id)?.name || c.member_id}
-                        <span className="font-medium text-slate-600 ml-1.5">
-                          • {c.tube_qty} ống × {formatVND(c.unit_price)}
-                        </span>
-                      </p>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <p className="font-bold text-slate-900">
+                          {c.member_name || membersMap.get(c.member_id)?.name || c.member_id}
+                          <span className="font-medium text-slate-600 ml-1.5">
+                            • {c.tube_qty} ống × {formatVND(c.unit_price)}
+                          </span>
+                        </p>
+                        {c.contribution_timing && (
+                          <span
+                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                              c.contribution_timing === 'START_OF_MONTH'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-blue-100 text-blue-800'
+                            }`}
+                          >
+                            {c.contribution_timing === 'START_OF_MONTH'
+                              ? 'Góp đầu tháng'
+                              : 'Góp tháng trước'}
+                          </span>
+                        )}
+                      </div>
                       {c.note && <p className="text-[11px] text-slate-500 truncate">{c.note}</p>}
                     </div>
                     <span className="font-extrabold text-amber-800 shrink-0">

@@ -662,4 +662,55 @@ describe('domainEngine - SheetService.gs Parity', () => {
     expect(privUpsert.phone).toBe('0988777666');
     expect(up.result.member.phone).toBe('0988777666');
   });
+
+  it('buildMonthlyBillData gán mặc định PREV_MONTH cho góp cầu tháng trước & planIssueMonthlyBill chỉ cộng dồn START_OF_MONTH vào tiền sân', () => {
+    const ds = createTestDataset();
+    // Tháng 2026-12 lấy prevMonthContributions từ 2026-11
+    const decBefore = buildMonthlyBillData(ds, '2026-12');
+    expect(decBefore.prevMonthContributions?.length).toBeGreaterThan(0);
+    for (const c of decBefore.prevMonthContributions || []) {
+      expect(c.contribution_timing).toBe('PREV_MONTH');
+    }
+
+    const issuePlan = planIssueMonthlyBill(
+      ds,
+      {
+        month: '2026-12',
+        estimate: 2000000,
+        courtFee: 2000000,
+        carryIn: 0,
+        memberIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004'],
+        appliedCredits: [
+          {
+            id: 'C_START',
+            member_id: 'MEM_001',
+            tube_qty: 1,
+            unit_price: 400000,
+            amount: 400000,
+            contribution_timing: 'START_OF_MONTH',
+          },
+          {
+            id: 'C_PREV',
+            member_id: 'MEM_002',
+            tube_qty: 1,
+            unit_price: 200000,
+            amount: 200000,
+            contribution_timing: 'PREV_MONTH',
+          },
+        ],
+      },
+      'tuantrungky@gmail.com'
+    );
+
+    const dsAfter = applyMutationPlanToDataset(ds, issuePlan);
+    const decAfter = buildMonthlyBillData(dsAfter, '2026-12');
+    // Tiền sân 2.000.000 + góp đầu tháng 400.000 = 2.400.000 / 4 = 600.000 (không cộng 200k góp tháng trước)
+    expect(decAfter.bill.per_member).toBe(600000);
+    expect(decAfter.dues.find((d) => d.member_id === 'MEM_001')?.amount).toBe(200000);
+    expect(decAfter.dues.find((d) => d.member_id === 'MEM_002')?.amount).toBe(400000);
+    expect(decAfter.dues.find((d) => d.member_id === 'MEM_003')?.amount).toBe(600000);
+    const parsedDetail = JSON.parse(decAfter.bill.bill_detail || '{}');
+    expect(parsedDetail.startOfMonthCreditsTotal).toBe(400000);
+    expect(parsedDetail.prevMonthCreditsTotal).toBe(200000);
+  });
 });

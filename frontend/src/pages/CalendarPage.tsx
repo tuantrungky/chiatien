@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Ban,
   Calendar as CalendarIcon,
@@ -17,17 +17,21 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
+import { SessionDetailPanel } from '../components/SessionDetailPanel';
+import type { VietQRModalData } from '../components/VietQRModal';
 import { GenerateScheduleModal } from '../components/calendar/GenerateScheduleModal';
 import { ScheduleDayModal } from '../components/calendar/ScheduleDayModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
-import { updateScheduleDay } from '../services/api';
+import { confirmPayment, fetchSessionDetail, updateScheduleDay } from '../services/api';
 import type {
+  Attendance,
   Member,
   ScheduleData,
   ScheduleDay,
   ScheduleStatus,
   Session,
+  SessionDetailData,
   SettingsMap,
 } from '../types';
 import { formatDateVN, getNowVN, getWeekdayIndex } from '../utils/dateFilters';
@@ -41,6 +45,8 @@ interface CalendarPageProps {
   sessions: Session[];
   members: Member[];
   settings: SettingsMap;
+  treasurer?: Member;
+  onOpenQr?: (data: VietQRModalData) => void;
   onRefreshAll: () => Promise<boolean>;
   onCheckInPlan: (plan: ScheduleDay) => void;
   onEditSession?: (session: Session) => void;
@@ -65,13 +71,15 @@ export function CalendarPage({
   sessions,
   members,
   settings,
+  treasurer,
+  onOpenQr,
   onRefreshAll,
   onCheckInPlan,
   onEditSession,
   onCreateAdhocBadmintonOnDate,
   onCreateDrinkingOnDate,
 }: CalendarPageProps) {
-  const { isEditor, idToken, handleApiError } = useAuth();
+  const { isEditor, idToken, myMemberId, handleApiError } = useAuth();
   const toast = useToast();
 
   const nowVN = getNowVN();
@@ -85,6 +93,14 @@ export function CalendarPage({
   const [dayModalOpen, setDayModalOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState<ScheduleDay | null>(null);
   const [busy, setBusy] = useState(false);
+  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+  const [sessionDetailCache, setSessionDetailCache] = useState<Record<string, SessionDetailData>>({});
+  const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
+  const [payBusyKey, setPayBusyKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSessionDetailCache({});
+  }, [sessions]);
 
   // Danh sách thành viên chính phục vụ modal Tạo lịch / Sửa ngày lẻ
   const mainMembers = useMemo(
@@ -174,6 +190,7 @@ export function CalendarPage({
     onChangeMonth(nextMonth);
     setSelectedDate(nextMonth === todayStr.slice(0, 7) ? todayStr : `${nextMonth}-01`);
     setShowAllPlannedMembers(false);
+    setExpandedSessionId(null);
   };
 
   const handleGoToday = () => {
@@ -181,11 +198,13 @@ export function CalendarPage({
     if (activeMonth !== curMonth) onChangeMonth(curMonth);
     setSelectedDate(todayStr);
     setShowAllPlannedMembers(false);
+    setExpandedSessionId(null);
   };
 
   const handleSelectDateCell = (dateStr: string) => {
     setSelectedDate(dateStr);
     setShowAllPlannedMembers(false);
+    setExpandedSessionId(null);
     setMobileSheetOpen(true);
   };
 
@@ -202,6 +221,80 @@ export function CalendarPage({
     }
     setSelectedDate(nextDateStr);
     setShowAllPlannedMembers(false);
+    setExpandedSessionId(null);
+  };
+
+  const handleToggleSessionDetail = async (sessionId: string, forceReload = false) => {
+    if (!forceReload && expandedSessionId === sessionId) {
+      setExpandedSessionId(null);
+      return;
+    }
+    setExpandedSessionId(sessionId);
+    if (forceReload || !sessionDetailCache[sessionId]) {
+      setLoadingSessionId(sessionId);
+      try {
+        const detail = await fetchSessionDetail(sessionId);
+        setSessionDetailCache((prev) => ({ ...prev, [sessionId]: detail }));
+      } catch {
+        toast.error('Không tải được chi tiết buổi.');
+      } finally {
+        setLoadingSessionId(null);
+      }
+    }
+  };
+
+  const handleMarkBadmintonPaid = async (att: Attendance, creditorId: string) => {
+    if (!isEditor || !idToken || payBusyKey) return;
+    setPayBusyKey(att.attendance_id);
+    try {
+      await confirmPayment(idToken, {
+        category: 'BADMINTON',
+        mode: 'ITEMS',
+        fromMemberId: att.member_id,
+        toMemberId: creditorId || settings.treasurer_member_id || '',
+        attendanceIds: [att.attendance_id],
+        amount: att.fee_amount,
+        method: 'CASH',
+      });
+      await handleToggleSessionDetail(att.session_id, true);
+      await onRefreshAll();
+      toast.success(
+        `Đã thu ${formatVND(att.fee_amount)} của ${
+          att.member_name || membersMap.get(att.member_id)?.name || att.member_id
+        }.`
+      );
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setPayBusyKey(null);
+    }
+  };
+
+  const handleMarkDrinkingPaid = async (att: Attendance, receiverId: string) => {
+    if (!isEditor || !idToken || payBusyKey) return;
+    setPayBusyKey(att.attendance_id);
+    try {
+      await confirmPayment(idToken, {
+        category: 'DRINKING',
+        mode: 'ITEMS',
+        fromMemberId: att.member_id,
+        toMemberId: receiverId,
+        attendanceIds: [att.attendance_id],
+        amount: Math.abs(att.net_amount || att.fee_amount),
+        method: 'CASH',
+      });
+      await handleToggleSessionDetail(att.session_id, true);
+      await onRefreshAll();
+      toast.success(
+        `Đã gạch nợ nhậu cho ${
+          att.member_name || membersMap.get(att.member_id)?.name || att.member_id
+        }.`
+      );
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setPayBusyKey(null);
+    }
   };
 
   const handleOpenGenModal = () => {
@@ -484,71 +577,121 @@ export function CalendarPage({
             <p className="text-[11px] font-bold text-slate-400 uppercase">Hoạt động thực tế</p>
             {selectedDaySessions.map((s) => {
               const isFixedBadminton = s.type === 'BADMINTON' && s.billing_mode !== 'AD_HOC';
+              const isExpanded = expandedSessionId === s.session_id;
               return (
                 <div
                   key={s.session_id}
-                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 px-3 py-2.5 text-xs bg-white"
+                  className="rounded-xl border border-slate-200 bg-white overflow-hidden"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    {s.type === 'BADMINTON' ? (
-                      <Trophy className="w-4 h-4 text-emerald-600 shrink-0" />
-                    ) : (
-                      <Utensils className="w-4 h-4 text-orange-500 shrink-0" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <p className="font-bold text-slate-900 truncate">{s.title}</p>
-                        {s.type === 'BADMINTON' && (
-                          <span
-                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                              s.billing_mode === 'AD_HOC'
-                                ? 'bg-cyan-100 text-cyan-800'
-                                : 'bg-emerald-50 text-emerald-700'
-                            }`}
-                          >
-                            {s.billing_mode === 'AD_HOC' ? 'Phát sinh' : 'Theo lịch'}
-                          </span>
-                        )}
+                  <div
+                    onClick={() => void handleToggleSessionDetail(s.session_id)}
+                    className="flex items-center justify-between gap-2 px-3 py-2.5 text-xs hover:bg-slate-50/70 transition cursor-pointer flex-wrap"
+                  >
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                      {s.type === 'BADMINTON' ? (
+                        <Trophy className="w-4 h-4 text-emerald-600 shrink-0" />
+                      ) : (
+                        <Utensils className="w-4 h-4 text-orange-500 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="font-bold text-slate-900 truncate">{s.title}</p>
+                          {s.type === 'BADMINTON' && (
+                            <span
+                              className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                                s.billing_mode === 'AD_HOC'
+                                  ? 'bg-cyan-100 text-cyan-800'
+                                  : 'bg-emerald-50 text-emerald-700'
+                              }`}
+                            >
+                              {s.billing_mode === 'AD_HOC' ? 'Phát sinh' : 'Theo lịch'}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          {s.attendee_count} người tham gia
+                          {(s.type === 'DRINKING' || (s.type === 'BADMINTON' && s.billing_mode === 'AD_HOC')) &&
+                          (s.payer_name || s.payer_id)
+                            ? ` • Người ứng tiền: ${
+                                s.payer_name || membersMap.get(s.payer_id)?.name || s.payer_id
+                              }`
+                            : ''}
+                        </p>
                       </div>
-                      <p className="text-[11px] text-slate-500">
-                        {s.attendee_count} người tham gia
-                        {(s.type === 'DRINKING' || (s.type === 'BADMINTON' && s.billing_mode === 'AD_HOC')) &&
-                        (s.payer_name || s.payer_id)
-                          ? ` • Người ứng tiền: ${
-                              s.payer_name || membersMap.get(s.payer_id)?.name || s.payer_id
-                            }`
-                          : ''}
-                      </p>
                     </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span className="font-bold text-slate-900">
-                      {isFixedBadminton
-                        ? s.total_amount > 0
-                          ? `Thêm giờ: ${formatVND(s.total_amount)}`
-                          : 'Theo lịch (0đ)'
-                        : s.type === 'BADMINTON' &&
-                          s.billing_mode === 'AD_HOC' &&
-                          s.total_amount === 0 &&
-                          s.attendee_count === 0
-                        ? 'Dự kiến (0đ)'
-                        : formatVND(s.total_amount)}
-                    </span>
-                    {isEditor && onEditSession && (
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-bold text-slate-900">
+                        {isFixedBadminton
+                          ? s.total_amount > 0
+                            ? `Thêm giờ: ${formatVND(s.total_amount)}`
+                            : 'Theo lịch (0đ)'
+                          : s.type === 'BADMINTON' &&
+                            s.billing_mode === 'AD_HOC' &&
+                            s.total_amount === 0 &&
+                            s.attendee_count === 0
+                          ? 'Dự kiến (0đ)'
+                          : formatVND(s.total_amount)}
+                      </span>
                       <button
                         type="button"
-                        onClick={() => {
-                          setMobileSheetOpen(false);
-                          onEditSession(s);
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleToggleSessionDetail(s.session_id);
                         }}
-                        className="min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer"
-                        title="Chỉnh sửa buổi này"
+                        className={`min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                          isExpanded
+                            ? 'bg-sky-100 text-sky-800'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        }`}
+                        aria-expanded={isExpanded}
+                        title="Xem chi tiết buổi"
                       >
-                        <Edit3 className="w-3.5 h-3.5" />
-                        <span>Sửa</span>
+                        <span>Chi tiết</span>
+                        {isExpanded ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
                       </button>
-                    )}
+                      {isEditor && onEditSession && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMobileSheetOpen(false);
+                            onEditSession(s);
+                          }}
+                          className="min-h-[32px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-semibold cursor-pointer"
+                          title="Chỉnh sửa buổi này"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          <span>Sửa</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
+
+                  {isExpanded && (
+                    <SessionDetailPanel
+                      session={s}
+                      detail={sessionDetailCache[s.session_id]}
+                      loading={loadingSessionId === s.session_id}
+                      membersMap={membersMap}
+                      myMemberId={myMemberId}
+                      isEditor={isEditor}
+                      treasurer={treasurer}
+                      settings={settings}
+                      busyKey={payBusyKey}
+                      onOpenQr={onOpenQr}
+                      onMarkBadmintonPaid={(att, creditorId) =>
+                        void handleMarkBadmintonPaid(att, creditorId)
+                      }
+                      onMarkDrinkingPaid={(att, receiverId) =>
+                        void handleMarkDrinkingPaid(att, receiverId)
+                      }
+                    />
+                  )}
                 </div>
               );
             })}

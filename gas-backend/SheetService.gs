@@ -1854,7 +1854,7 @@ function parseJsonSafe_(raw, fallback) {
   }
 }
 
-function normalizeContributionsList_(rawList, membersMap) {
+function normalizeContributionsList_(rawList, membersMap, defaultTiming) {
   if (!Array.isArray(rawList)) return [];
   var out = [];
   for (var i = 0; i < rawList.length; i++) {
@@ -1867,7 +1867,11 @@ function normalizeContributionsList_(rawList, membersMap) {
     var amount = Math.max(0, rawAmt);
     if (amount <= 0 && qty <= 0) continue;
     var mName = String(it.member_name || it.memberName || (membersMap && membersMap[mId] ? membersMap[mId].name : mId)).trim();
-    out.push({
+    var rawTiming = String(it.contribution_timing !== undefined ? it.contribution_timing : (it.contributionTiming !== undefined ? it.contributionTiming : '')).trim().toUpperCase();
+    var timing = rawTiming === 'PREV_MONTH'
+      ? 'PREV_MONTH'
+      : (rawTiming === 'START_OF_MONTH' ? 'START_OF_MONTH' : (defaultTiming || ''));
+    var obj = {
       id: String(it.id || generateId_('CNT') + '_' + i),
       member_id: mId,
       member_name: mName,
@@ -1876,7 +1880,11 @@ function normalizeContributionsList_(rawList, membersMap) {
       amount: amount,
       note: String(it.note || '').trim(),
       created_at: String(it.created_at || nowIso_())
-    });
+    };
+    if (timing) {
+      obj.contribution_timing = timing;
+    }
+    out.push(obj);
   }
   return out;
 }
@@ -2026,11 +2034,13 @@ function getMonthlyBillData(monthStr, _depth) {
   );
   var prevDirectContributions = normalizeContributionsList_(
     prevBillRow ? parseJsonSafe_(String(prevBillRow.shuttle_contributions || ''), []) : [],
-    membersMap
+    membersMap,
+    'PREV_MONTH'
   );
   var prevCarryOverCredits = normalizeContributionsList_(
     prevBillRow ? parseJsonSafe_(String(prevBillRow.carry_over_credits || ''), []) : [],
-    membersMap
+    membersMap,
+    'PREV_MONTH'
   );
   var prevMonthContributions = prevDirectContributions.concat(prevCarryOverCredits);
 
@@ -2187,15 +2197,24 @@ function issueMonthlyBillRecord(payload, editorEmail) {
     membersMap
   );
   var appliedCreditsTotal = 0;
+  var startOfMonthCreditsTotal = 0;
+  var prevMonthCreditsTotal = 0;
   var creditByMember = {};
   var creditNotesByMember = {};
   var refundByMember = {};
   var refundOrder = [];
   for (var ci = 0; ci < appliedCredits.length; ci++) {
     var cr = appliedCredits[ci];
+    var timing = cr.contribution_timing === 'PREV_MONTH' ? 'PREV_MONTH' : 'START_OF_MONTH';
     appliedCreditsTotal += cr.amount;
+    if (timing === 'PREV_MONTH') {
+      prevMonthCreditsTotal += cr.amount;
+    } else {
+      startOfMonthCreditsTotal += cr.amount;
+    }
     creditByMember[cr.member_id] = (creditByMember[cr.member_id] || 0) + cr.amount;
-    var labelPart = (cr.tube_qty > 0 ? cr.tube_qty + ' ống' : 'góp cầu') + ' (' + cr.amount.toLocaleString('vi-VN') + 'đ)';
+    var timingLabel = timing === 'PREV_MONTH' ? 'góp tháng trước' : 'góp đầu tháng';
+    var labelPart = (cr.tube_qty > 0 ? cr.tube_qty + ' ống' : 'góp cầu') + ' - ' + timingLabel + ' (' + cr.amount.toLocaleString('vi-VN') + 'đ)';
     if (!creditNotesByMember[cr.member_id]) creditNotesByMember[cr.member_id] = [];
     creditNotesByMember[cr.member_id].push(cr.note ? cr.note + ' - ' + labelPart : labelPart);
 
@@ -2231,7 +2250,7 @@ function issueMonthlyBillRecord(payload, editorEmail) {
     });
   }
 
-  var grossToDistribute = Math.max(0, estimate + appliedCreditsTotal - carryIn);
+  var grossToDistribute = Math.max(0, estimate + startOfMonthCreditsTotal - carryIn);
   var perMember = grossToDistribute > 0
     ? Math.ceil(grossToDistribute / memberIds.length / unit) * unit
     : 0;
@@ -2277,6 +2296,7 @@ function issueMonthlyBillRecord(payload, editorEmail) {
           tube_qty: 0,
           unit_price: 0,
           amount: excess,
+          contribution_timing: 'PREV_MONTH',
           note: 'Dư góp cầu T' + targetMonth.slice(5, 7) + ' chuyển sang',
           created_at: now
         });
@@ -2329,6 +2349,8 @@ function issueMonthlyBillRecord(payload, editorEmail) {
   var carryOut = carryIn + billedTotal + currentData.bill.guest_income - nextActualCost - refundCreditsTotal;
   var billDetailObj = (p.billDetail && typeof p.billDetail === 'object') ? p.billDetail : {};
   billDetailObj.appliedCredits = appliedCredits;
+  billDetailObj.startOfMonthCreditsTotal = startOfMonthCreditsTotal;
+  billDetailObj.prevMonthCreditsTotal = prevMonthCreditsTotal;
   billDetailObj.refundCredits = refundCredits;
   billDetailObj.refundCreditsTotal = refundCreditsTotal;
   var billDetailStr = JSON.stringify(billDetailObj);
