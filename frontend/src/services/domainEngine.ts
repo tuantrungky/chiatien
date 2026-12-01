@@ -3264,8 +3264,47 @@ export function planUpsertMember(
   const now = nowIsoVN();
   const type = payload.type === 'GUEST' ? 'GUEST' : 'MAIN';
   const memberId = String(payload.memberId || '').trim();
+  const existing = memberId ? dataset.members.find((m) => m.member_id === memberId) : undefined;
+  if (memberId && !existing) {
+    throw new ApiClientError('NOT_FOUND', `Không tìm thấy thành viên ${memberId}`, 404);
+  }
 
-  if (!memberId) {
+  const nextBillingPayerId = memberId
+    ? payload.billingPayerId !== undefined
+      ? String(payload.billingPayerId || '').trim()
+      : String(existing?.billing_payer_id || '').trim()
+    : String(payload.billingPayerId || '').trim();
+
+  if (nextBillingPayerId) {
+    if (memberId && nextBillingPayerId === memberId) {
+      throw new ApiClientError('BAD_REQUEST', 'Không thể chọn chính mình làm người đóng hộ.', 400);
+    }
+    const targetPayer = dataset.members.find((m) => m.member_id === nextBillingPayerId);
+    if (!targetPayer) {
+      throw new ApiClientError('BAD_REQUEST', 'Không tìm thấy thành viên đóng hộ.', 400);
+    }
+    if (String(targetPayer.billing_payer_id || '').trim()) {
+      throw new ApiClientError(
+        'BAD_REQUEST',
+        'Người này đang được người khác đóng hộ, không thể nối dây chuyền.',
+        400
+      );
+    }
+    if (
+      memberId &&
+      dataset.members.some(
+        (m) => m.member_id !== memberId && String(m.billing_payer_id || '').trim() === memberId
+      )
+    ) {
+      throw new ApiClientError(
+        'BAD_REQUEST',
+        'Thành viên này đang đóng hộ cho người khác, hãy gỡ liên kết của họ trước.',
+        400
+      );
+    }
+  }
+
+  if (!existing) {
     const phone = String(payload.phone || '').trim();
     const member: Member = {
       member_id: generateEntityId('MEM'),
@@ -3279,6 +3318,7 @@ export function planUpsertMember(
       account_name: String(payload.accountName || '').trim().toUpperCase(),
       email: '',
       has_email: false,
+      billing_payer_id: nextBillingPayerId,
       is_active: payload.isActive ?? true,
       created_at: now,
       updated_at: now,
@@ -3303,11 +3343,7 @@ export function planUpsertMember(
     };
   }
 
-  const existing = dataset.members.find((m) => m.member_id === memberId);
-  if (!existing) {
-    throw new ApiClientError('NOT_FOUND', `Không tìm thấy thành viên ${memberId}`, 404);
-  }
-  const existingPriv = (dataset.members_private || []).find((p) => p.member_id === memberId);
+  const existingPriv = (dataset.members_private || []).find((p) => p.member_id === existing.member_id);
   const preservedEmail = String(existingPriv?.email ?? existing.email ?? '').trim().toLowerCase();
   const nextPhone =
     payload.phone !== undefined
@@ -3322,6 +3358,7 @@ export function planUpsertMember(
     phone: nextPhone,
     email: preservedEmail,
     has_email: Boolean(preservedEmail || existing.has_email),
+    billing_payer_id: nextBillingPayerId,
     bank_bin: payload.bankBin !== undefined ? String(payload.bankBin).trim() : existing.bank_bin,
     bank_name: payload.bankName !== undefined ? String(payload.bankName).trim() : existing.bank_name,
     account_no: payload.accountNo !== undefined ? String(payload.accountNo).trim() : existing.account_no,

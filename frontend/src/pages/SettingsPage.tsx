@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowDownToLine,
@@ -105,7 +105,36 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
   const [mAccountName, setMAccountName] = useState('');
   const [mIsActive, setMIsActive] = useState(true);
   const [mIsTreasurer, setMIsTreasurer] = useState(false);
+  const [mBillingPayerId, setMBillingPayerId] = useState('');
   const [showMemberForm, setShowMemberForm] = useState(false);
+
+  const membersById = useMemo(
+    () => new Map(members.map((m) => [m.member_id, m])),
+    [members]
+  );
+
+  const dependentsByPayer = useMemo(() => {
+    const map = new Map<string, Member[]>();
+    for (const m of members) {
+      const pId = String(m.billing_payer_id || '').trim();
+      if (!pId || pId === m.member_id) continue;
+      if (!map.has(pId)) map.set(pId, []);
+      map.get(pId)!.push(m);
+    }
+    return map;
+  }, [members]);
+
+  const editingDependents = editingMemberId ? dependentsByPayer.get(editingMemberId) || [] : [];
+  const eligibleBillingPayers = useMemo(
+    () =>
+      members.filter(
+        (m) =>
+          m.is_active &&
+          m.member_id !== editingMemberId &&
+          !String(m.billing_payer_id || '').trim()
+      ),
+    [members, editingMemberId]
+  );
 
   // Settings form state
   const [clubName, setClubName] = useState(settings.club_name);
@@ -168,6 +197,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
     setMAccountName('');
     setMIsActive(true);
     setMIsTreasurer(false);
+    setMBillingPayerId('');
     setShowMemberForm(true);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -186,6 +216,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
     setMAccountName(m.account_name);
     setMIsActive(m.is_active);
     setMIsTreasurer(m.member_id === settings.treasurer_member_id);
+    setMBillingPayerId(m.billing_payer_id || '');
     setShowMemberForm(true);
     setErrorMsg(null);
     setSuccessMsg(null);
@@ -215,6 +246,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
         bankName: mBankName,
         accountNo: mAccountNo,
         accountName: mAccountName,
+        billingPayerId: editingDependents.length > 0 ? '' : mBillingPayerId,
         isActive: mIsActive,
       });
 
@@ -251,6 +283,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
         bankName: m.bank_name,
         accountNo: m.account_no,
         accountName: m.account_name,
+        billingPayerId: m.billing_payer_id || '',
         isActive: m.is_active,
       });
       setSuccessMsg(`Đã nâng cấp ${m.name} lên Thành viên chính!`);
@@ -272,6 +305,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
         memberId: m.member_id,
         name: m.name,
         type: m.type,
+        billingPayerId: m.billing_payer_id || '',
         isActive: !m.is_active,
       });
       await onRefreshAll();
@@ -643,6 +677,32 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
                 </div>
               </div>
 
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Gộp thanh toán / Người đóng hộ (cặp đôi)
+                </label>
+                {editingDependents.length > 0 ? (
+                  <div className="rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-2 text-xs text-violet-900">
+                    Đang đóng hộ cho{' '}
+                    <strong>{editingDependents.map((d) => d.name).join(', ')}</strong> — hãy gỡ
+                    liên kết của họ trước nếu muốn chuyển sang gộp qua người khác.
+                  </div>
+                ) : (
+                  <select
+                    value={mBillingPayerId}
+                    onChange={(e) => setMBillingPayerId(e.target.value)}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white"
+                  >
+                    <option value="">Tự thanh toán riêng (mặc định)</option>
+                    {eligibleBillingPayers.map((opt) => (
+                      <option key={opt.member_id} value={opt.member_id}>
+                        {opt.name} ({opt.type === 'MAIN' ? 'Chính' : 'Vãng lai'})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+
               <div className="flex flex-wrap items-center gap-4 pt-1">
                 <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
                   <input
@@ -691,6 +751,8 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
               const priv = privateByMemberId[m.member_id];
               const displayPhone = priv?.phone ?? m.phone ?? '';
               const displayEmail = priv?.email ?? m.email ?? '';
+              const payerMember = m.billing_payer_id ? membersById.get(m.billing_payer_id) : undefined;
+              const dependentList = dependentsByPayer.get(m.member_id) || [];
               return (
                 <div
                   key={m.member_id}
@@ -713,6 +775,16 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
                       {isTreasurer && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">
                           Thủ quỹ
+                        </span>
+                      )}
+                      {payerMember && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-50 text-violet-700">
+                          Gộp qua: {payerMember.name}
+                        </span>
+                      )}
+                      {dependentList.length > 0 && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-50 text-violet-700">
+                          Đóng hộ: {dependentList.map((d) => d.name).join(', ')}
                         </span>
                       )}
                     </div>

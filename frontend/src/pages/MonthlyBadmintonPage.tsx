@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Calculator,
   Check,
@@ -13,6 +14,7 @@ import {
   Plus,
   QrCode,
   Receipt,
+  Scale,
   UserCheck,
   Users,
   Wallet,
@@ -71,6 +73,7 @@ export function MonthlyBadmintonPage({
   onRefreshAll,
 }: MonthlyBadmintonPageProps) {
   const { isEditor, idToken, myMemberId, handleApiError } = useAuth();
+  const navigate = useNavigate();
   const toast = useToast();
   const todayStr = getTodayDateStr();
 
@@ -268,7 +271,15 @@ export function MonthlyBadmintonPage({
                   Quyết toán {formatMonthLabel(activeMonth)}
                 </h2>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => navigate(`/debts?tab=reconcile&month=${activeMonth}`)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-[11px] font-bold cursor-pointer"
+                >
+                  <Scale className="w-3 h-3" />
+                  <span>Đối soát gộp 1+2+3</span>
+                </button>
                 {bill && dues.length > 0 && (
                   <button
                     type="button"
@@ -642,6 +653,8 @@ export function MonthlyBadmintonPage({
                   const isMine = myMemberId === d.member_id;
                   const dueDateRef = d.issued_at || `${activeMonth}-01`;
                   const ov = !d.is_paid ? getOverdueInfo(dueDateRef, todayStr) : null;
+                  const billingPayerId = membersMap.get(d.member_id)?.billing_payer_id;
+                  const billingPayerName = billingPayerId ? membersMap.get(billingPayerId)?.name : '';
                   return (
                     <div
                       key={d.due_id}
@@ -668,6 +681,11 @@ export function MonthlyBadmintonPage({
                             {d.is_new_member && (
                               <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-100 text-violet-800">
                                 Người mới
+                              </span>
+                            )}
+                            {billingPayerName && (
+                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-50 text-violet-700">
+                                Gộp qua: {billingPayerName}
                               </span>
                             )}
                             {hasCredit && (

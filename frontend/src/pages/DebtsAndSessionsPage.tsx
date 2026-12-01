@@ -18,6 +18,7 @@ import {
   QrCode,
   Receipt,
   RotateCcw,
+  Scale,
   Search,
   Sparkles,
   Trash2,
@@ -27,6 +28,7 @@ import {
   Utensils,
   X,
 } from 'lucide-react';
+import { CombinedReconciliationTab } from '../components/debts/CombinedReconciliationTab';
 import { DebtFilterBar } from '../components/DebtFilterBar';
 import { MyDebtFilterBar } from '../components/MyDebtFilterBar';
 import { OverdueBadge } from '../components/OverdueBadge';
@@ -102,9 +104,13 @@ export function DebtsAndSessionsPage({
   const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const todayStr = getTodayDateStr();
-  const [subTab, setSubTab] = useState<'DEBTS' | 'SESSIONS'>(() =>
-    searchParams.get('tab') === 'sessions' ? 'SESSIONS' : 'DEBTS'
-  );
+  const [subTab, setSubTab] = useState<'DEBTS' | 'RECONCILE' | 'SESSIONS'>(() => {
+    const tab = searchParams.get('tab');
+    if (tab === 'sessions') return 'SESSIONS';
+    if (tab === 'reconcile') return 'RECONCILE';
+    return 'DEBTS';
+  });
+  const reconcileMonthParam = searchParams.get('month') || undefined;
   const [debtViewMode, setDebtViewMode] = useState<'ALL' | 'MINE'>('ALL');
   const [debtFilters, setDebtFilters] = useState<DebtFilterState>(DEFAULT_DEBT_FILTER);
   const [showAllBadminton, setShowAllBadminton] = useState<boolean>(false);
@@ -120,16 +126,26 @@ export function DebtsAndSessionsPage({
   useEffect(() => {
     const tabParam = searchParams.get('tab');
     const typeParam = searchParams.get('type');
-    setSubTab(tabParam === 'sessions' ? 'SESSIONS' : 'DEBTS');
+    setSubTab(
+      tabParam === 'sessions'
+        ? 'SESSIONS'
+        : tabParam === 'reconcile'
+        ? 'RECONCILE'
+        : 'DEBTS'
+    );
     if (tabParam === 'sessions' || typeParam !== null) {
       setSessionFilter(parseSessionFilterParam(typeParam));
     }
   }, [searchParams]);
 
-  const handleSelectSubTab = (nextTab: 'DEBTS' | 'SESSIONS') => {
+  const handleSelectSubTab = (nextTab: 'DEBTS' | 'RECONCILE' | 'SESSIONS') => {
     setSubTab(nextTab);
     if (nextTab === 'DEBTS') {
       setSearchParams({}, { replace: true });
+    } else if (nextTab === 'RECONCILE') {
+      const nextParams: Record<string, string> = { tab: 'reconcile' };
+      if (reconcileMonthParam) nextParams.month = reconcileMonthParam;
+      setSearchParams(nextParams, { replace: true });
     } else {
       const nextParams: Record<string, string> = { tab: 'sessions' };
       if (sessionFilter !== 'ALL') {
@@ -547,30 +563,42 @@ export function DebtsAndSessionsPage({
         </div>
       )}
 
-      <div className="grid grid-cols-2 gap-1 bg-slate-200/70 p-1 rounded-2xl">
+      <div className="grid grid-cols-3 gap-1 bg-slate-200/70 p-1 rounded-2xl">
         <button
           type="button"
           onClick={() => handleSelectSubTab('DEBTS')}
-          className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+          className={`flex items-center justify-center gap-1.5 py-2.5 px-1.5 rounded-xl text-[11px] sm:text-sm font-bold transition cursor-pointer ${
             subTab === 'DEBTS'
               ? 'bg-white text-emerald-700 shadow-xs'
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <Sparkles className="w-4 h-4" />
-          <span>Công nợ tách biệt</span>
+          <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">Công nợ tách biệt</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => handleSelectSubTab('RECONCILE')}
+          className={`flex items-center justify-center gap-1.5 py-2.5 px-1.5 rounded-xl text-[11px] sm:text-sm font-bold transition cursor-pointer ${
+            subTab === 'RECONCILE'
+              ? 'bg-white text-sky-700 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          <Scale className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">Đối soát gộp (1+2+3)</span>
         </button>
         <button
           type="button"
           onClick={() => handleSelectSubTab('SESSIONS')}
-          className={`flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition cursor-pointer ${
+          className={`flex items-center justify-center gap-1.5 py-2.5 px-1.5 rounded-xl text-[11px] sm:text-sm font-bold transition cursor-pointer ${
             subTab === 'SESSIONS'
               ? 'bg-white text-emerald-700 shadow-xs'
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
-          <History className="w-4 h-4" />
-          <span>Lịch sử các buổi ({sessions.length})</span>
+          <History className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+          <span className="truncate">Lịch sử ({sessions.length})</span>
         </button>
       </div>
 
@@ -1246,7 +1274,19 @@ export function DebtsAndSessionsPage({
         </div>
       )}
 
-      {/* TAB 2: LỊCH SỬ CÁC BUỔI */}
+      {/* TAB 2: ĐỐI SOÁT GỘP CUỐI THÁNG (1+2+3 QUA THỦ QUỸ) */}
+      {subTab === 'RECONCILE' && (
+        <CombinedReconciliationTab
+          bootstrap={bootstrap}
+          debts={debts}
+          sessions={sessions}
+          initialMonth={reconcileMonthParam}
+          onOpenQr={onOpenQr}
+          onRefreshAll={onRefreshAll}
+        />
+      )}
+
+      {/* TAB 3: LỊCH SỬ CÁC BUỔI */}
       {subTab === 'SESSIONS' && (
         <div className="space-y-3">
           <div className="bg-white rounded-2xl border border-slate-200 p-3 space-y-2.5 shadow-xs">

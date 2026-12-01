@@ -18,7 +18,8 @@ var SHEET_SCHEMA = {
     'is_active',
     'created_at',
     'updated_at',
-    'email'
+    'email',
+    'billing_payer_id'
   ],
   Sessions: [
     'session_id',
@@ -4500,6 +4501,53 @@ function upsertMemberRecord(payload) {
   var isActive = p.isActive !== undefined ? toBoolean_(p.isActive)
     : (p.is_active !== undefined ? toBoolean_(p.is_active) : true);
 
+  var allMembers = getSheetObjects_('Members');
+  var existingMemberRow = null;
+  if (memberId) {
+    for (var mi = 0; mi < allMembers.length; mi++) {
+      if (String(allMembers[mi].member_id || '').trim() === memberId) {
+        existingMemberRow = allMembers[mi];
+        break;
+      }
+    }
+    if (!existingMemberRow) throw createAppError_('NOT_FOUND', 'Không tìm thấy thành viên ' + memberId);
+  }
+
+  var hasExplicitPayer = p.billingPayerId !== undefined || p.billing_payer_id !== undefined;
+  var rawPayerVal = p.billingPayerId !== undefined ? p.billingPayerId : p.billing_payer_id;
+  var nextBillingPayerId = hasExplicitPayer
+    ? String(rawPayerVal || '').trim()
+    : (existingMemberRow ? String(existingMemberRow.billing_payer_id || '').trim() : '');
+
+  if (nextBillingPayerId) {
+    if (memberId && nextBillingPayerId === memberId) {
+      throw createAppError_('BAD_REQUEST', 'Không thể chọn chính mình làm người đóng hộ.');
+    }
+    var targetPayerRow = null;
+    for (var ti = 0; ti < allMembers.length; ti++) {
+      if (String(allMembers[ti].member_id || '').trim() === nextBillingPayerId) {
+        targetPayerRow = allMembers[ti];
+        break;
+      }
+    }
+    if (!targetPayerRow) {
+      throw createAppError_('BAD_REQUEST', 'Không tìm thấy thành viên đóng hộ.');
+    }
+    if (String(targetPayerRow.billing_payer_id || '').trim()) {
+      throw createAppError_('BAD_REQUEST', 'Người này đang được người khác đóng hộ, không thể nối dây chuyền.');
+    }
+    if (memberId) {
+      for (var di = 0; di < allMembers.length; di++) {
+        if (
+          String(allMembers[di].member_id || '').trim() !== memberId &&
+          String(allMembers[di].billing_payer_id || '').trim() === memberId
+        ) {
+          throw createAppError_('BAD_REQUEST', 'Thành viên này đang đóng hộ cho người khác, hãy gỡ liên kết của họ trước.');
+        }
+      }
+    }
+  }
+
   if (!memberId) {
     var newMember = {
       member_id: generateId_('MEM'),
@@ -4512,6 +4560,7 @@ function upsertMemberRecord(payload) {
       account_no: String(p.accountNo || p.account_no || '').trim(),
       account_name: String(p.accountName || p.account_name || '').trim().toUpperCase(),
       email: String(p.email || '').trim().toLowerCase(),
+      billing_payer_id: nextBillingPayerId,
       is_active: isActive,
       created_at: now,
       updated_at: now
@@ -4537,6 +4586,7 @@ function upsertMemberRecord(payload) {
         ? String(p.accountNo !== undefined ? p.accountNo : p.account_no).trim() : row.account_no;
       row.account_name = (p.accountName !== undefined || p.account_name !== undefined)
         ? String(p.accountName !== undefined ? p.accountName : p.account_name).trim().toUpperCase() : row.account_name;
+      row.billing_payer_id = nextBillingPayerId;
       row.is_active = isActive;
       row.updated_at = now;
       updatedObj = row;

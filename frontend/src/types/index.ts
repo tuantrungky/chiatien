@@ -40,6 +40,7 @@ export interface Member {
   account_name: string;
   email?: string;
   has_email?: boolean;
+  billing_payer_id?: string;
   is_active: boolean;
   created_at: string;
   updated_at: string;
@@ -752,6 +753,7 @@ export interface UpsertMemberPayload {
   bankName?: string;
   accountNo?: string;
   accountName?: string;
+  billingPayerId?: string;
   isActive?: boolean;
 }
 

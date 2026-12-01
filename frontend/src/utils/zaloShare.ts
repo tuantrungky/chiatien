@@ -10,6 +10,7 @@ import type {
   SeparatedDebtsData,
   SimplifiedDebtResult,
 } from '../types';
+import type { CombinedReconciliationResult } from './combinedReconciliation';
 import { formatShortDateVN } from './dateFilters';
 import { getOverdueInfo } from './overdue';
 import { formatVND } from './vietqr';
@@ -175,6 +176,82 @@ export function buildDebtsZaloMessage(params: {
   if (appUrl) {
     lines.push('');
     lines.push(`🔗 Mở app xem VietQR từng người: ${appUrl}`);
+  }
+  return lines.join('\n');
+}
+
+export function buildCombinedReconciliationZaloMessage(params: {
+  clubName: string;
+  result: CombinedReconciliationResult;
+  treasurer?: Member;
+  appUrl?: string;
+}): string {
+  const { clubName, result, treasurer, appUrl } = params;
+  const lines: string[] = [];
+  const monthLabel =
+    result.filterMonth && result.filterMonth !== 'ALL'
+      ? `THÁNG ${result.filterMonth.slice(5, 7)}/${result.filterMonth.slice(0, 4)}`
+      : 'TỔNG HỢP ĐANG MỞ';
+
+  lines.push(`🤝 [${clubName}] ĐỐI SOÁT GỘP (1+2+3) — ${monthLabel}`);
+  if (result.groupByCouple && result.hasCoupleConfig) {
+    lines.push('• Chế độ: Đã gộp cặp đôi / người đóng hộ');
+  }
+
+  const formatCompactBreakdown = (row: CombinedReconciliationResult['rows'][number]): string => {
+    const parts: string[] = [];
+    if (row.col1Monthly !== 0) parts.push(`Cầu tháng ${row.col1Monthly >= 0 ? '+' : ''}${formatVND(row.col1Monthly)}`);
+    if (row.col2BadmintonExtra !== 0) {
+      parts.push(`VL/PS ${row.col2BadmintonExtra >= 0 ? '+' : ''}${formatVND(row.col2BadmintonExtra)}`);
+    }
+    if (row.col3Drinking !== 0) {
+      parts.push(`Nhậu ${row.col3Drinking >= 0 ? '+' : ''}${formatVND(row.col3Drinking)}`);
+    }
+    return parts.length > 0 ? ` (${parts.join(' | ')})` : '';
+  };
+
+  const toPay = result.rows.filter((r) => !r.isTreasurerRow && r.netTotal > 0);
+  const toRefund = result.rows.filter((r) => !r.isTreasurerRow && r.netTotal < 0);
+  const balanced = result.rows.filter((r) => !r.isTreasurerRow && r.netTotal === 0);
+
+  if (toPay.length > 0) {
+    lines.push('');
+    lines.push(`💸 CẦN CHUYỂN CHO THỦ QUỸ (${toPay.length}):`);
+    toPay.forEach((r, idx) => {
+      lines.push(`${idx + 1}. ${r.displayName}: ${formatVND(r.netTotal)}${formatCompactBreakdown(r)}`);
+    });
+  }
+
+  if (toRefund.length > 0) {
+    lines.push('');
+    lines.push(`💚 THỦ QUỸ CHUYỂN TRẢ LẠI (${toRefund.length}):`);
+    toRefund.forEach((r, idx) => {
+      lines.push(
+        `${idx + 1}. ${r.displayName}: ${formatVND(Math.abs(r.netTotal))}${formatCompactBreakdown(r)}`
+      );
+    });
+  }
+
+  if (balanced.length > 0) {
+    lines.push('');
+    lines.push(`⚖️ TỰ CÂN BẰNG (0đ):`);
+    balanced.forEach((r, idx) => {
+      lines.push(`${idx + 1}. ${r.displayName}: 0đ${formatCompactBreakdown(r)}`);
+    });
+  }
+
+  if (toPay.length === 0 && toRefund.length === 0 && balanced.length === 0) {
+    lines.push('🎉 Hiện tại không có khoản công nợ nào cần đối soát!');
+  }
+
+  if (treasurer && treasurer.account_no) {
+    lines.push('');
+    lines.push(
+      `💳 Tài khoản Thủ quỹ ${treasurer.name}: ${treasurer.bank_name} - ${treasurer.account_no} (${treasurer.account_name || treasurer.name})`
+    );
+  }
+  if (appUrl) {
+    lines.push(`🔗 Mở app quét VietQR từng người: ${appUrl}`);
   }
   return lines.join('\n');
 }

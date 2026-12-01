@@ -968,4 +968,126 @@ describe('domainEngine - SheetService.gs Parity', () => {
     expect(parsedDetail.perNewMember).toBe(500000);
     expect(parsedDetail.perOldMember).toBe(600000);
   });
+
+  it('Đợt 3: planUpsertMember lưu & bảo toàn billing_payer_id, chặn tự đóng hộ / nối dây chuyền / đang đóng hộ cho người khác', () => {
+    const ds = createTestDataset();
+
+    // Tạo mới thành viên gộp thanh toán qua MEM_002
+    const createPlan = planUpsertMember(ds, {
+      name: 'Vợ Tuấn',
+      type: 'MAIN',
+      billingPayerId: 'MEM_002',
+    });
+    expect(createPlan.result.member.billing_payer_id).toBe('MEM_002');
+    const createdId = createPlan.result.member.member_id;
+    let dsState = applyMutationPlanToDataset(ds, createPlan);
+
+    // Sửa tên nhưng không truyền billingPayerId -> phải bảo toàn 'MEM_002'
+    const updatePreservePlan = planUpsertMember(dsState, {
+      memberId: createdId,
+      name: 'Vợ Tuấn (Mới)',
+      type: 'MAIN',
+    });
+    expect(updatePreservePlan.result.member.billing_payer_id).toBe('MEM_002');
+    dsState = applyMutationPlanToDataset(dsState, updatePreservePlan);
+
+    // Chặn tự chọn chính mình
+    expect(() =>
+      planUpsertMember(dsState, {
+        memberId: createdId,
+        name: 'Vợ Tuấn (Mới)',
+        type: 'MAIN',
+        billingPayerId: createdId,
+      })
+    ).toThrow(/chính mình/i);
+
+    // Chặn nối dây chuyền (MEM_003 gộp qua createdId vốn đang gộp qua MEM_002)
+    expect(() =>
+      planUpsertMember(dsState, {
+        memberId: 'MEM_003',
+        name: 'Chung',
+        type: 'MAIN',
+        billingPayerId: createdId,
+      })
+    ).toThrow(/dây chuyền/i);
+
+    // Chặn người đang đóng hộ (MEM_002) đi gộp qua người khác khi chưa gỡ liên kết
+    expect(() =>
+      planUpsertMember(dsState, {
+        memberId: 'MEM_002',
+        name: 'Tuấn',
+        type: 'MAIN',
+        billingPayerId: 'MEM_001',
+      })
+    ).toThrow(/đóng hộ cho người khác/i);
+
+    // Gỡ liên kết thành công khi truyền billingPayerId = ''
+    const unlinkPlan = planUpsertMember(dsState, {
+      memberId: createdId,
+      name: 'Vợ Tuấn (Mới)',
+      type: 'MAIN',
+      billingPayerId: '',
+    });
+    expect(unlinkPlan.result.member.billing_payer_id).toBe('');
+  });
+
+  it('Đợt 3: Đối soát ăn nhậu kiểu hub-and-spoke qua Thủ quỹ (A -> T rồi T -> B) tự tất toán sạch sổ', () => {
+    const ds = createTestDataset();
+    ds.sessions = [];
+    ds.attendance = [];
+    ds.session_items = [];
+    ds.settlements = [];
+    ds.monthly_bills = [];
+    ds.monthly_dues = [];
+
+    // Buổi nhậu 300k: MEM_002 ứng trả hết cho [MEM_001 (Thủ quỹ), MEM_002, MEM_003] -> mỗi người 100k
+    // Net ăn nhậu: MEM_003 nợ 100k, MEM_001 nợ 100k, MEM_002 được nhận 200k
+    const sessPlan = planCreateSession(
+      ds,
+      {
+        date: '2026-12-01',
+        type: 'DRINKING',
+        title: 'Nhậu đầu tháng',
+        totalAmount: 300000,
+        payerId: 'MEM_002',
+        attendeeIds: ['MEM_001', 'MEM_002', 'MEM_003'],
+      },
+      'tuantrungky@gmail.com'
+    );
+    let dsState = applyMutationPlanToDataset(ds, sessPlan);
+
+    // Bước 1: MEM_003 trả 100k cho Thủ quỹ MEM_001
+    const p1 = planConfirmPayment(
+      dsState,
+      {
+        category: 'DRINKING',
+        mode: 'SIMPLIFIED_TRANSFER',
+        fromMemberId: 'MEM_003',
+        toMemberId: 'MEM_001',
+        amount: 100000,
+        method: 'VIETQR',
+      },
+      'tuantrungky@gmail.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, p1);
+    expect(p1.result.updatedDebts.drinking.simplifiedTransfers.length).toBeGreaterThan(0);
+
+    // Bước 2: Thủ quỹ MEM_001 chuyển 200k cho MEM_002 -> toàn bộ sổ nhậu tự tất toán sạch!
+    const p2 = planConfirmPayment(
+      dsState,
+      {
+        category: 'DRINKING',
+        mode: 'SIMPLIFIED_TRANSFER',
+        fromMemberId: 'MEM_001',
+        toMemberId: 'MEM_002',
+        amount: 200000,
+        method: 'VIETQR',
+      },
+      'tuantrungky@gmail.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, p2);
+    expect(p2.result.updatedDebts.drinking.simplifiedTransfers).toHaveLength(0);
+    expect(p2.result.updatedDebts.drinking.imbalanceAmount).toBe(0);
+    expect(dsState.attendance.every((a) => a.is_paid)).toBe(true);
+  });
 });
