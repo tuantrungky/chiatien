@@ -8,6 +8,7 @@ import type {
   CreateSessionPayload,
   CreateSessionResponse,
   Editor,
+  FundLedgerEntry,
   GenerateSchedulePayload,
   GuestStatsData,
   IssueMonthlyBillPayload,
@@ -31,6 +32,7 @@ import type {
   SettingRow,
   SettingsMap,
   Settlement,
+  TransferFundsPayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
@@ -50,6 +52,7 @@ export type CollectionKey =
   | 'monthly_bills'
   | 'monthly_dues'
   | 'settlements'
+  | 'fund_ledger'
   | 'settings'
   | 'editors';
 
@@ -62,6 +65,7 @@ export interface RawClubTables {
   monthly_bills: MonthlyBill[];
   monthly_dues: MonthlyDue[];
   settlements: Settlement[];
+  fund_ledger?: FundLedgerEntry[];
   settings: SettingRow[];
   editors: Editor[];
 }
@@ -78,6 +82,7 @@ export interface ClubDataset {
   monthly_bills: MonthlyBill[];
   monthly_dues: MonthlyDue[];
   settlements: Settlement[];
+  fund_ledger?: FundLedgerEntry[];
   editors: Editor[];
 }
 
@@ -164,6 +169,8 @@ export interface DataProvider {
     idToken: string,
     payload: SaveMonthlyFundTransactionsPayload
   ): Promise<MonthlyBillData>;
+  transferBetweenFunds(idToken: string, payload: TransferFundsPayload): Promise<MonthlyBillData>;
+  deleteFundLedgerEntry(idToken: string, entryId: string, month?: string): Promise<MonthlyBillData>;
   markDuePaid(
     idToken: string,
     payload: MarkDuePaidPayload

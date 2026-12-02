@@ -24,6 +24,7 @@ import type {
   Session,
   SessionDetailData,
   SettingsMap,
+  TransferFundsPayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
@@ -42,6 +43,7 @@ import {
   planCloseMonth,
   planConfirmPayment,
   planCreateSession,
+  planDeleteFundLedgerEntry,
   planDeleteSession,
   planGenerateSchedule,
   planIssueMonthlyBill,
@@ -50,6 +52,7 @@ import {
   planMarkDuePaid,
   planSaveMonthlyContributions,
   planSaveMonthlyFundTransactions,
+  planTransferBetweenFunds,
   planUndoSettlement,
   planUpdateScheduleDay,
   planUpdateSession,
@@ -59,6 +62,7 @@ import {
 import {
   initialMockAttendances,
   initialMockEditors,
+  initialMockFundLedger,
   initialMockMembers,
   initialMockMonthlyBills,
   initialMockMonthlyDues,
@@ -100,6 +104,7 @@ function buildInitialMockDataset(): ClubDataset {
     monthly_bills: structuredClone(initialMockMonthlyBills),
     monthly_dues: structuredClone(initialMockMonthlyDues),
     settlements: structuredClone(initialMockSettlements),
+    fund_ledger: structuredClone(initialMockFundLedger),
     editors: structuredClone(initialMockEditors),
   };
 }
@@ -292,6 +297,26 @@ export const mockProvider: DataProvider = {
     const plan = planSaveMonthlyFundTransactions(mockDataset, payload, actor.email);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('saveMonthlyFundTransactions', plan.result);
+  },
+
+  transferBetweenFunds(
+    idToken: string,
+    payload: TransferFundsPayload
+  ): Promise<MonthlyBillData> {
+    const actor = resolveMockActor(idToken);
+    const plan = planTransferBetweenFunds(mockDataset, payload, actor.email);
+    mockDataset = applyMutationPlanToDataset(mockDataset, plan);
+    return mockWriteDelay('transferBetweenFunds', plan.result);
+  },
+
+  deleteFundLedgerEntry(
+    _idToken: string,
+    entryId: string,
+    month?: string
+  ): Promise<MonthlyBillData> {
+    const plan = planDeleteFundLedgerEntry(mockDataset, entryId, month);
+    mockDataset = applyMutationPlanToDataset(mockDataset, plan);
+    return mockWriteDelay('deleteFundLedgerEntry', plan.result);
   },
 
   markDuePaid(

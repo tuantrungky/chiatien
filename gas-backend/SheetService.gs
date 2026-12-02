@@ -152,6 +152,21 @@ var SHEET_SCHEMA = {
     'kind',
     'item_name',
     'amount'
+  ],
+  Club_Fund_Ledger: [
+    'entry_id',
+    'date',
+    'month',
+    'fund_id',
+    'entry_type',
+    'category',
+    'amount',
+    'transfer_group_id',
+    'ref_month',
+    'note',
+    'created_by',
+    'created_at',
+    'updated_at'
   ]
 };
 
@@ -167,7 +182,11 @@ var TEXT_COLUMNS = {
   end_time: true,
   billing_mode: true,
   email: true,
-  issued_at: true
+  issued_at: true,
+  fund_id: true,
+  entry_type: true,
+  transfer_group_id: true,
+  ref_month: true
 };
 
 var DEFAULT_SETTINGS_ROWS = [
@@ -413,6 +432,31 @@ function getRequiredSheet_(sheetName) {
     );
   }
   return sheet;
+}
+
+function ensureSheetExists_(sheetName) {
+  var ss = getSpreadsheet_();
+  var sheet = ss.getSheetByName(sheetName);
+  if (sheet) return sheet;
+  var expectedHeaders = SHEET_SCHEMA[sheetName];
+  if (!expectedHeaders) {
+    return getRequiredSheet_(sheetName);
+  }
+  sheet = ss.insertSheet(sheetName);
+  sheet.getRange(1, 1, 1, expectedHeaders.length).setValues([expectedHeaders]);
+  var headerRange = sheet.getRange(1, 1, 1, expectedHeaders.length);
+  headerRange.setFontWeight('bold');
+  headerRange.setBackground('#0f172a');
+  headerRange.setFontColor('#ffffff');
+  sheet.setFrozenRows(1);
+  applyTextFormatToSheet_(sheet, sheetName);
+  return sheet;
+}
+
+function getOptionalSheetObjects_(sheetName) {
+  var ss = getSpreadsheet_();
+  if (!ss.getSheetByName(sheetName)) return [];
+  return getSheetObjects_(sheetName);
 }
 
 function normalizeCellValue_(key, cellVal) {
@@ -1898,39 +1942,186 @@ function normalizeContributionsList_(rawList, membersMap, defaultTiming) {
   return out;
 }
 
+var VALID_FUND_CATEGORIES_MAP_ = {
+  GIFT_EVENT: true,
+  INTERCLUB: true,
+  SHUTTLE_REFUND: true,
+  OVERTIME_PAID: true,
+  CUSTOM_MEMBER: true,
+  MONTH_CLOSE_TRANSFER: true,
+  RESERVE_TOPUP: true,
+  OTHER: true
+};
+
+function normalizeFundId_(raw) {
+  return String(raw || '').trim().toUpperCase() === 'RESERVE_FUND'
+    ? 'RESERVE_FUND'
+    : 'OPERATING_FUND';
+}
+
+function normalizeFundLedgerEntryType_(raw, fallbackType) {
+  var up = String(raw || '').trim().toUpperCase();
+  if (
+    up === 'INCOME' ||
+    up === 'EXPENSE' ||
+    up === 'TRANSFER_IN' ||
+    up === 'TRANSFER_OUT' ||
+    up === 'ADJUSTMENT'
+  ) {
+    return up;
+  }
+  return fallbackType === 'INCOME' ? 'INCOME' : 'EXPENSE';
+}
+
+function getFundEntrySignedAmount_(entry) {
+  var rawAmt = Math.round(Number(entry && entry.amount) || 0);
+  var et = (entry && entry.entry_type) || (entry && entry.type === 'INCOME' ? 'INCOME' : 'EXPENSE');
+  if (et === 'INCOME' || et === 'TRANSFER_IN') return Math.abs(rawAmt);
+  if (et === 'EXPENSE' || et === 'TRANSFER_OUT') return -Math.abs(rawAmt);
+  if (entry && entry.type === 'EXPENSE' && rawAmt > 0) return -rawAmt;
+  return rawAmt;
+}
+
+function lastDayOfMonthStr_(monthStr) {
+  var parts = String(monthStr || '').split('-');
+  var y = Number(parts[0]);
+  var m = Number(parts[1]);
+  if (!y || !m) return monthStr + '-28';
+  var lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return monthStr + '-' + (lastDay < 10 ? '0' + lastDay : String(lastDay));
+}
+
+function fundLedgerEntryToTransaction_(e) {
+  var signed = getFundEntrySignedAmount_(e);
+  return {
+    id: e.entry_id,
+    date: e.date,
+    type: signed >= 0 ? 'INCOME' : 'EXPENSE',
+    category: VALID_FUND_CATEGORIES_MAP_[e.category] ? e.category : 'OTHER',
+    amount: Math.abs(signed),
+    note: e.note || '',
+    fund_id: normalizeFundId_(e.fund_id),
+    entry_type: e.entry_type,
+    transfer_group_id: e.transfer_group_id || '',
+    ref_month: e.ref_month || '',
+    created_at: e.created_at || ''
+  };
+}
+
 function normalizeFundTransactionsList_(rawList, targetMonth, nowStr) {
   if (!Array.isArray(rawList)) return [];
-  var validCategories = {
-    GIFT_EVENT: true,
-    INTERCLUB: true,
-    SHUTTLE_REFUND: true,
-    OVERTIME_PAID: true,
-    CUSTOM_MEMBER: true,
-    OTHER: true
-  };
   var out = [];
   for (var i = 0; i < rawList.length; i++) {
     var it = rawList[i] || {};
-    var amount = Math.max(0, toInt_(it.amount, 0));
-    if (amount <= 0) continue;
+    var rawNum = Math.round(Number(it.amount) || 0);
+    if (rawNum === 0) continue;
     var rawType = String(it.type || '').trim().toUpperCase();
-    var type = rawType === 'INCOME' ? 'INCOME' : 'EXPENSE';
+    var fallbackType = (rawType === 'INCOME' || (rawType === '' && rawNum > 0)) ? 'INCOME' : 'EXPENSE';
+    var entryType = normalizeFundLedgerEntryType_(it.entry_type || it.entryType, fallbackType);
+    var type = (entryType === 'INCOME' || entryType === 'TRANSFER_IN')
+      ? 'INCOME'
+      : (entryType === 'EXPENSE' || entryType === 'TRANSFER_OUT')
+        ? 'EXPENSE'
+        : (rawNum < 0 || rawType === 'EXPENSE') ? 'EXPENSE' : 'INCOME';
+    var amount = Math.abs(rawNum);
+    if (amount <= 0) continue;
     var rawCat = String(it.category || '').trim().toUpperCase();
-    var category = validCategories[rawCat] ? rawCat : 'OTHER';
+    var category = VALID_FUND_CATEGORIES_MAP_[rawCat] ? rawCat : 'OTHER';
     var dateRaw = String(it.date || '').trim();
     var date = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : (targetMonth + '-01');
-    out.push({
+    var item = {
       id: String(it.id || generateId_('FND') + '_' + i),
       date: date,
       type: type,
       category: category,
       amount: amount,
       note: String(it.note || '').trim(),
+      fund_id: normalizeFundId_(it.fund_id || it.fundId),
+      entry_type: entryType,
       created_at: String(it.created_at || nowStr || nowIso_())
-    });
+    };
+    if (it.transfer_group_id) item.transfer_group_id = String(it.transfer_group_id);
+    if (it.ref_month) item.ref_month = String(it.ref_month);
+    out.push(item);
   }
   out.sort(function (a, b) { return a.date.localeCompare(b.date); });
   return out;
+}
+
+function collectEffectiveFundLedgerEntries_(allBillsOpt) {
+  var ledgerRows = getOptionalSheetObjects_('Club_Fund_Ledger');
+  var byId = {};
+  for (var i = 0; i < ledgerRows.length; i++) {
+    var raw = ledgerRows[i];
+    if (!raw || !raw.entry_id) continue;
+    var eId = String(raw.entry_id).trim();
+    if (!eId) continue;
+    var entryType = normalizeFundLedgerEntryType_(raw.entry_type, 'EXPENSE');
+    var rawAmt = Math.round(Number(raw.amount) || 0);
+    if (rawAmt === 0) continue;
+    var rawDate = String(raw.date || '').trim();
+    var rawMonth = String(raw.month || '').trim();
+    var date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : ((rawMonth || todayDateStr_().slice(0, 7)) + '-01');
+    var month = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : date.slice(0, 7);
+    var rawCat = String(raw.category || '').trim().toUpperCase();
+    byId[eId] = {
+      entry_id: eId,
+      date: date,
+      month: month,
+      fund_id: normalizeFundId_(raw.fund_id),
+      entry_type: entryType,
+      category: VALID_FUND_CATEGORIES_MAP_[rawCat] ? rawCat : 'OTHER',
+      amount: entryType === 'ADJUSTMENT' ? rawAmt : Math.abs(rawAmt),
+      transfer_group_id: String(raw.transfer_group_id || '').trim(),
+      ref_month: String(raw.ref_month || '').trim(),
+      note: String(raw.note || '').trim(),
+      created_by: String(raw.created_by || '').trim(),
+      created_at: String(raw.created_at || ''),
+      updated_at: String(raw.updated_at || raw.created_at || '')
+    };
+  }
+
+  var allBills = allBillsOpt || getSheetObjects_('Monthly_Bills');
+  for (var bi = 0; bi < allBills.length; bi++) {
+    var bill = allBills[bi];
+    if (!bill || !bill.bill_detail) continue;
+    var parsed = parseJsonSafe_(String(bill.bill_detail), {});
+    var legacyTxs = normalizeFundTransactionsList_(
+      parsed && parsed.fundTransactions ? parsed.fundTransactions : [],
+      String(bill.month || '').trim()
+    );
+    for (var ti = 0; ti < legacyTxs.length; ti++) {
+      var tx = legacyTxs[ti];
+      if (byId[tx.id]) continue;
+      var et = normalizeFundLedgerEntryType_(tx.entry_type, tx.type);
+      var signed = et === 'ADJUSTMENT'
+        ? (tx.type === 'EXPENSE' ? -Math.abs(tx.amount) : Math.abs(tx.amount))
+        : Math.abs(tx.amount);
+      byId[tx.id] = {
+        entry_id: tx.id,
+        date: tx.date,
+        month: String(bill.month || '').trim(),
+        fund_id: normalizeFundId_(tx.fund_id),
+        entry_type: et,
+        category: VALID_FUND_CATEGORIES_MAP_[tx.category] ? tx.category : 'OTHER',
+        amount: signed,
+        transfer_group_id: String(tx.transfer_group_id || ''),
+        ref_month: String(tx.ref_month || ''),
+        note: tx.note || '',
+        created_by: String(bill.created_by || ''),
+        created_at: tx.created_at || String(bill.updated_at || ''),
+        updated_at: String(bill.updated_at || tx.created_at || '')
+      };
+    }
+  }
+
+  var arr = Object.keys(byId).map(function (k) { return byId[k]; });
+  arr.sort(function (a, b) {
+    return a.date.localeCompare(b.date) ||
+      a.created_at.localeCompare(b.created_at) ||
+      a.entry_id.localeCompare(b.entry_id);
+  });
+  return arr;
 }
 
 function getMonthlyBillData(monthStr, _depth) {
@@ -2086,17 +2277,44 @@ function getMonthlyBillData(monthStr, _depth) {
   var refundCreditsTotal = (parsedBillDetail && parsedBillDetail.refundCreditsTotal !== undefined)
     ? Math.max(0, toInt_(parsedBillDetail.refundCreditsTotal, 0))
     : refundCredits.reduce(function (sum, r) { return sum + toInt_(r && r.amount, 0); }, 0);
-  var fundTransactions = normalizeFundTransactionsList_(
-    parsedBillDetail && parsedBillDetail.fundTransactions ? parsedBillDetail.fundTransactions : [],
-    targetMonth
-  );
+  var allLedger = collectEffectiveFundLedgerEntries_(allBills);
+  var reserveBalance = 0;
+  var monthLedger = [];
   var fundIncomeTotal = 0;
   var fundExpenseTotal = 0;
-  for (var fti = 0; fti < fundTransactions.length; fti++) {
-    if (fundTransactions[fti].type === 'INCOME') fundIncomeTotal += fundTransactions[fti].amount;
-    else fundExpenseTotal += fundTransactions[fti].amount;
+  var reserveMonthIncome = 0;
+  var reserveMonthExpense = 0;
+  var monthCloseTransferToReserve = 0;
+  var reserveAllEntries = [];
+
+  for (var li = 0; li < allLedger.length; li++) {
+    var le = allLedger[li];
+    var signedLe = getFundEntrySignedAmount_(le);
+    if (le.fund_id === 'RESERVE_FUND') {
+      reserveBalance += signedLe;
+      reserveAllEntries.push(le);
+      if (le.ref_month === targetMonth && le.category === 'MONTH_CLOSE_TRANSFER') {
+        monthCloseTransferToReserve += signedLe;
+      }
+    }
+    if (le.month === targetMonth) {
+      monthLedger.push(le);
+      if (le.fund_id === 'OPERATING_FUND') {
+        if (signedLe >= 0) fundIncomeTotal += signedLe;
+        else fundExpenseTotal += Math.abs(signedLe);
+      } else {
+        if (signedLe >= 0) reserveMonthIncome += signedLe;
+        else reserveMonthExpense += Math.abs(signedLe);
+      }
+    }
   }
   var fundTransactionsNet = fundIncomeTotal - fundExpenseTotal;
+  var reserveMonthNet = reserveMonthIncome - reserveMonthExpense;
+  var fundTransactions = monthLedger.map(fundLedgerEntryToTransaction_);
+  reserveAllEntries.sort(function (a, b) {
+    return b.date.localeCompare(a.date) || b.created_at.localeCompare(a.created_at);
+  });
+  var reserveLedgerEntries = reserveAllEntries.slice(0, 50);
 
   var contributions = normalizeContributionsList_(
     billRow ? parseJsonSafe_(String(billRow.shuttle_contributions || ''), []) : [],
@@ -2118,6 +2336,19 @@ function getMonthlyBillData(monthStr, _depth) {
     ? Math.round(Number(parsedBillDetail.carryOutOverride))
     : (carryIn + billedTotal + guestPaidAmount + clubFundShuttleIncome + fundTransactionsNet - actualCost - refundCreditsTotal - paidFromFundContribsTotal);
   var cashBalance = carryIn + collectedMainTotal + guestPaidAmount + clubFundShuttleIncome + fundTransactionsNet - actualCost - refundCreditsTotal - paidFromFundContribsTotal;
+
+  var fundSummary = {
+    reserveBalance: reserveBalance,
+    reserveMonthIncome: reserveMonthIncome,
+    reserveMonthExpense: reserveMonthExpense,
+    reserveMonthNet: reserveMonthNet,
+    operatingCarryOut: carryOut,
+    operatingCashBalance: cashBalance,
+    operatingCarryOutBeforeTransfer: carryOut + monthCloseTransferToReserve,
+    monthCloseTransferToReserve: monthCloseTransferToReserve,
+    totalClubCashBalance: cashBalance + reserveBalance,
+    totalClubProjectedBalance: carryOut + reserveBalance
+  };
 
   var prevDirectContributions = normalizeContributionsList_(
     prevBillRow ? parseJsonSafe_(String(prevBillRow.shuttle_contributions || ''), []) : [],
@@ -2187,15 +2418,12 @@ function getMonthlyBillData(monthStr, _depth) {
       suggestedPrevOvertime += ps.court_amount;
     }
   }
-  var prevParsedDetail = prevBillRow ? parseJsonSafe_(String(prevBillRow.bill_detail || ''), {}) : {};
-  var prevFundTxs = normalizeFundTransactionsList_(
-    prevParsedDetail && prevParsedDetail.fundTransactions ? prevParsedDetail.fundTransactions : [],
-    prevMonth
-  );
   var prevOvertimePaidFromFund = 0;
-  for (var pti = 0; pti < prevFundTxs.length; pti++) {
-    if (prevFundTxs[pti].type === 'EXPENSE' && prevFundTxs[pti].category === 'OVERTIME_PAID') {
-      prevOvertimePaidFromFund += prevFundTxs[pti].amount;
+  for (var pti = 0; pti < allLedger.length; pti++) {
+    var pe = allLedger[pti];
+    if (pe.month === prevMonth && pe.category === 'OVERTIME_PAID') {
+      var pSigned = getFundEntrySignedAmount_(pe);
+      if (pSigned < 0) prevOvertimePaidFromFund += Math.abs(pSigned);
     }
   }
   suggestedPrevOvertime = Math.max(0, suggestedPrevOvertime - prevOvertimePaidFromFund);
@@ -2216,7 +2444,9 @@ function getMonthlyBillData(monthStr, _depth) {
     contributions: contributions,
     prevMonthContributions: prevMonthContributions,
     fundTransactions: fundTransactions,
-    refundCredits: refundCredits
+    refundCredits: refundCredits,
+    fundSummary: fundSummary,
+    reserveLedgerEntries: reserveLedgerEntries
   };
 }
 
@@ -2652,59 +2882,167 @@ function saveMonthlyFundTransactionsRecord(payload, editorEmail) {
   if (!/^\d{4}-\d{2}$/.test(targetMonth)) {
     throw createAppError_('BAD_REQUEST', 'month phải đúng định dạng YYYY-MM.');
   }
+  ensureSheetExists_('Club_Fund_Ledger');
   var now = nowIso_();
   var normalized = normalizeFundTransactionsList_(p.transactions || [], targetMonth, now);
 
+  var existingManual = getOptionalSheetObjects_('Club_Fund_Ledger').filter(function (e) {
+    var et = normalizeFundLedgerEntryType_(e.entry_type, 'EXPENSE');
+    return String(e.month || '').trim() === targetMonth && et !== 'TRANSFER_IN' && et !== 'TRANSFER_OUT';
+  });
+  var existingMetaById = {};
+  for (var em = 0; em < existingManual.length; em++) {
+    existingMetaById[String(existingManual[em].entry_id || '').trim()] = existingManual[em];
+  }
+
+  var nextEntries = [];
+  for (var i = 0; i < normalized.length; i++) {
+    var tx = normalized[i];
+    var entryType = normalizeFundLedgerEntryType_(tx.entry_type, tx.type);
+    if (entryType === 'TRANSFER_IN' || entryType === 'TRANSFER_OUT') continue;
+    var signedOrAbs = entryType === 'ADJUSTMENT'
+      ? (tx.type === 'EXPENSE' ? -Math.abs(tx.amount) : Math.abs(tx.amount))
+      : Math.abs(tx.amount);
+    var prevMeta = existingMetaById[tx.id];
+    nextEntries.push({
+      entry_id: tx.id,
+      date: tx.date,
+      month: targetMonth,
+      fund_id: normalizeFundId_(tx.fund_id),
+      entry_type: entryType,
+      category: tx.category,
+      amount: signedOrAbs,
+      transfer_group_id: String(tx.transfer_group_id || ''),
+      ref_month: String(tx.ref_month || ''),
+      note: tx.note || '',
+      created_by: (prevMeta && prevMeta.created_by) ? String(prevMeta.created_by) : editorEmail,
+      created_at: (prevMeta && prevMeta.created_at) ? String(prevMeta.created_at) : (tx.created_at || now),
+      updated_at: now
+    });
+  }
+
+  // Xóa các dòng thủ công của tháng này rồi ghi lại danh sách mới (giữ nguyên TRANSFER_IN / TRANSFER_OUT)
+  deleteRowsByCondition_('Club_Fund_Ledger', function (row) {
+    var et = normalizeFundLedgerEntryType_(row.entry_type, 'EXPENSE');
+    return String(row.month || '').trim() === targetMonth && et !== 'TRANSFER_IN' && et !== 'TRANSFER_OUT';
+  });
+  if (nextEntries.length > 0) {
+    appendObjects_('Club_Fund_Ledger', nextEntries);
+  }
+
+  // Nếu bill cũ còn lưu fundTransactions trong bill_detail -> dọn về []
   var existingRows = getSheetObjects_('Monthly_Bills').filter(function (b) {
     return String(b.month || '').trim() === targetMonth;
   });
-  var billExists = existingRows.length > 0;
-  var detailObj = billExists ? parseJsonSafe_(String(existingRows[0].bill_detail || ''), {}) : {};
-  if (!detailObj || typeof detailObj !== 'object' || Array.isArray(detailObj)) {
-    detailObj = {};
+  if (existingRows.length > 0) {
+    var detailObj = parseJsonSafe_(String(existingRows[0].bill_detail || ''), {});
+    if (detailObj && Array.isArray(detailObj.fundTransactions) && detailObj.fundTransactions.length > 0) {
+      detailObj.fundTransactions = [];
+      var nextDetailStr = JSON.stringify(detailObj);
+      updateRowsByCondition_(
+        'Monthly_Bills',
+        function (row) { return String(row.month || '').trim() === targetMonth; },
+        function (row) {
+          row.bill_detail = nextDetailStr;
+          row.updated_at = now;
+          return row;
+        }
+      );
+    }
   }
-  detailObj.fundTransactions = normalized;
-  var nextDetailStr = JSON.stringify(detailObj);
 
-  if (billExists) {
-    updateRowsByCondition_(
-      'Monthly_Bills',
-      function (row) { return String(row.month || '').trim() === targetMonth; },
-      function (row) {
-        row.bill_detail = nextDetailStr;
-        row.updated_at = now;
-        return row;
-      }
-    );
-  } else {
-    var current = getMonthlyBillData(targetMonth);
-    appendObjects_('Monthly_Bills', [{
-      month: targetMonth,
-      estimate: current.bill.estimate,
-      carry_in: current.bill.carry_in,
-      to_collect: current.bill.to_collect,
-      member_count: 0,
-      per_member: 0,
-      billed_total: 0,
-      actual_cost: current.bill.actual_cost,
-      actual_cost_override: '',
-      guest_income: current.bill.guest_income,
-      carry_out: current.bill.carry_out,
-      status: 'OPEN',
-      created_by: editorEmail,
-      closed_at: '',
-      updated_at: now,
-      court_fee: current.bill.court_fee || 0,
-      shuttle_tube_qty: 0,
-      shuttle_tube_price: 0,
-      shuttle_tube_amount: 0,
-      prev_overtime_fee: 0,
-      bill_detail: nextDetailStr,
-      shuttle_contributions: '[]',
-      applied_credits_total: 0,
-      carry_over_credits: '[]'
-    }]);
+  return getMonthlyBillData(targetMonth);
+}
+
+function transferBetweenFundsRecord(payload, editorEmail) {
+  var p = payload || {};
+  var fromFundId = normalizeFundId_(p.fromFundId);
+  var toFundId = normalizeFundId_(p.toFundId);
+  if (fromFundId === toFundId) {
+    throw createAppError_('BAD_REQUEST', 'Quỹ nguồn và quỹ đích phải khác nhau.');
   }
+  var amount = Math.max(0, toInt_(p.amount, 0));
+  if (amount <= 0) {
+    throw createAppError_('BAD_REQUEST', 'Số tiền kết chuyển phải lớn hơn 0.');
+  }
+  var dateRaw = String(p.date || todayDateStr_()).trim();
+  var date = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : todayDateStr_();
+  var targetMonth = (p.month && /^\d{4}-\d{2}$/.test(String(p.month).trim()))
+    ? String(p.month).trim()
+    : date.slice(0, 7);
+  var now = nowIso_();
+  var groupId = generateId_('XFR');
+  var note = String(p.note || '').trim() || (
+    fromFundId === 'OPERATING_FUND'
+      ? 'Kết chuyển sang Quỹ Dự phòng CLB'
+      : 'Rút từ Quỹ Dự phòng sang Quỹ Sân tháng'
+  );
+
+  ensureSheetExists_('Club_Fund_Ledger');
+  appendObjects_('Club_Fund_Ledger', [
+    {
+      entry_id: generateId_('FLG') + '_OUT',
+      date: date,
+      month: targetMonth,
+      fund_id: fromFundId,
+      entry_type: 'TRANSFER_OUT',
+      category: 'OTHER',
+      amount: amount,
+      transfer_group_id: groupId,
+      ref_month: '',
+      note: note,
+      created_by: editorEmail,
+      created_at: now,
+      updated_at: now
+    },
+    {
+      entry_id: generateId_('FLG') + '_IN',
+      date: date,
+      month: targetMonth,
+      fund_id: toFundId,
+      entry_type: 'TRANSFER_IN',
+      category: 'OTHER',
+      amount: amount,
+      transfer_group_id: groupId,
+      ref_month: '',
+      note: note,
+      created_by: editorEmail,
+      created_at: now,
+      updated_at: now
+    }
+  ]);
+
+  return getMonthlyBillData(targetMonth);
+}
+
+function deleteFundLedgerEntryRecord(payload) {
+  var p = payload || {};
+  var entryId = String(p.entryId || p.entry_id || '').trim();
+  if (!entryId) {
+    throw createAppError_('BAD_REQUEST', 'Thiếu entryId cần xóa.');
+  }
+  var rows = getOptionalSheetObjects_('Club_Fund_Ledger');
+  var target = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].entry_id || '').trim() === entryId) {
+      target = rows[i];
+      break;
+    }
+  }
+  if (!target) {
+    throw createAppError_('NOT_FOUND', 'Không tìm thấy bút toán quỹ ' + entryId);
+  }
+  var targetMonth = (p.month && /^\d{4}-\d{2}$/.test(String(p.month).trim()))
+    ? String(p.month).trim()
+    : (String(target.month || '').trim() || todayDateStr_().slice(0, 7));
+  var groupId = String(target.transfer_group_id || '').trim();
+
+  deleteRowsByCondition_('Club_Fund_Ledger', function (row) {
+    if (groupId) {
+      return String(row.transfer_group_id || '').trim() === groupId;
+    }
+    return String(row.entry_id || '').trim() === entryId;
+  });
 
   return getMonthlyBillData(targetMonth);
 }
@@ -2741,6 +3079,7 @@ function closeMonthRecord(payload, editorEmail) {
   var p = payload || {};
   var targetMonth = String(p.month || todayDateStr_().slice(0, 7)).trim();
   var current = getMonthlyBillData(targetMonth);
+  var now = nowIso_();
   var hasCarryOutOverride = (
     p.carryOutOverride !== undefined &&
     p.carryOutOverride !== null &&
@@ -2750,13 +3089,83 @@ function closeMonthRecord(payload, editorEmail) {
   var overrideVal = (p.actualCostOverride !== undefined && p.actualCostOverride !== null && p.actualCostOverride !== '')
     ? Math.max(0, toInt_(p.actualCostOverride, 0))
     : null;
+
+  var nextOperatingFundNet = current.bill.fund_transactions_net || 0;
+  var hasTransferToReserve = (
+    p.transferToReserve !== undefined &&
+    p.transferToReserve !== null &&
+    p.transferToReserve !== '' &&
+    isFinite(Number(p.transferToReserve))
+  );
+  if (hasTransferToReserve) {
+    var transferAmt = Math.round(Number(p.transferToReserve));
+    ensureSheetExists_('Club_Fund_Ledger');
+    var allLedgerBefore = getOptionalSheetObjects_('Club_Fund_Ledger');
+    var oldOpTransferNet = 0;
+    for (var ti = 0; ti < allLedgerBefore.length; ti++) {
+      var eRow = allLedgerBefore[ti];
+      if (
+        String(eRow.ref_month || '').trim() === targetMonth &&
+        String(eRow.category || '').trim() === 'MONTH_CLOSE_TRANSFER' &&
+        normalizeFundId_(eRow.fund_id) === 'OPERATING_FUND'
+      ) {
+        oldOpTransferNet += getFundEntrySignedAmount_(eRow);
+      }
+    }
+    var operatingNetBase = nextOperatingFundNet - oldOpTransferNet;
+    deleteRowsByCondition_('Club_Fund_Ledger', function (row) {
+      return String(row.ref_month || '').trim() === targetMonth &&
+        String(row.category || '').trim() === 'MONTH_CLOSE_TRANSFER';
+    });
+    if (transferAmt !== 0) {
+      var groupId = 'XFR_CLOSE_' + targetMonth;
+      var closeDate = lastDayOfMonthStr_(targetMonth);
+      var mLabel = 'T' + targetMonth.slice(5, 7) + '/' + targetMonth.slice(0, 4);
+      var note = transferAmt > 0
+        ? ('Kết chuyển dư sân ' + mLabel + ' sang Quỹ Dự phòng CLB')
+        : ('Rút Quỹ Dự phòng CLB bù thiếu sân ' + mLabel);
+      appendObjects_('Club_Fund_Ledger', [
+        {
+          entry_id: 'FLG_CLOSE_OUT_' + targetMonth,
+          date: closeDate,
+          month: targetMonth,
+          fund_id: transferAmt > 0 ? 'OPERATING_FUND' : 'RESERVE_FUND',
+          entry_type: 'TRANSFER_OUT',
+          category: 'MONTH_CLOSE_TRANSFER',
+          amount: Math.abs(transferAmt),
+          transfer_group_id: groupId,
+          ref_month: targetMonth,
+          note: note,
+          created_by: editorEmail,
+          created_at: now,
+          updated_at: now
+        },
+        {
+          entry_id: 'FLG_CLOSE_IN_' + targetMonth,
+          date: closeDate,
+          month: targetMonth,
+          fund_id: transferAmt > 0 ? 'RESERVE_FUND' : 'OPERATING_FUND',
+          entry_type: 'TRANSFER_IN',
+          category: 'MONTH_CLOSE_TRANSFER',
+          amount: Math.abs(transferAmt),
+          transfer_group_id: groupId,
+          ref_month: targetMonth,
+          note: note,
+          created_by: editorEmail,
+          created_at: now,
+          updated_at: now
+        }
+      ]);
+    }
+    nextOperatingFundNet = operatingNetBase - transferAmt;
+  }
+
   var actualCost = hasCarryOutOverride
     ? current.bill.actual_cost
     : (overrideVal !== null ? overrideVal : current.bill.actual_cost);
   var carryOut = hasCarryOutOverride
     ? Math.round(Number(p.carryOutOverride))
-    : (current.bill.carry_in + current.bill.billed_total + current.bill.guest_income + (current.bill.club_fund_shuttle_income || 0) + (current.bill.fund_transactions_net || 0) - actualCost - (current.bill.refund_credits_total || 0) - (current.bill.paid_from_fund_contribs_total || 0));
-  var now = nowIso_();
+    : (current.bill.carry_in + current.bill.billed_total + current.bill.guest_income + (current.bill.club_fund_shuttle_income || 0) + nextOperatingFundNet - actualCost - (current.bill.refund_credits_total || 0) - (current.bill.paid_from_fund_contribs_total || 0));
 
   var existingRows = getSheetObjects_('Monthly_Bills').filter(function (b) {
     return String(b.month || '').trim() === targetMonth;
@@ -2913,7 +3322,9 @@ function getDashboardData(periodType, refDate) {
       actualCost: monthlyBill.bill.actual_cost,
       perMember: monthlyBill.bill.per_member,
       paidMembersCount: paidMembersCount,
-      totalMembersCount: monthlyBill.dues.length
+      totalMembersCount: monthlyBill.dues.length,
+      reserveBalance: monthlyBill.fundSummary ? monthlyBill.fundSummary.reserveBalance : 0,
+      operatingCashBalance: monthlyBill.fundSummary ? monthlyBill.fundSummary.operatingCashBalance : 0
     },
     drinking: {
       periodCost: drinkPeriodCost,
@@ -2970,7 +3381,8 @@ function getAllData(periodType, refDate, monthStr) {
       debts: debts,
       schedule: getScheduleData(targetMonth),
       monthlyBill: getMonthlyBillData(targetMonth),
-      guestStats: getGuestStatsData(targetMonth)
+      guestStats: getGuestStatsData(targetMonth),
+      fundLedger: collectEffectiveFundLedgerEntries_()
     };
   } finally {
     endSheetCache_();
@@ -4907,6 +5319,24 @@ function exportRawTablesRecord(authInfo) {
       };
     });
 
+    var fundLedgerRaw = getOptionalSheetObjects_('Club_Fund_Ledger').map(function (r) {
+      return {
+        entry_id: String(r.entry_id || '').trim(),
+        date: String(r.date || '').trim(),
+        month: String(r.month || '').trim(),
+        fund_id: normalizeFundId_(r.fund_id),
+        entry_type: normalizeFundLedgerEntryType_(r.entry_type, 'EXPENSE'),
+        category: String(r.category || 'OTHER').trim().toUpperCase(),
+        amount: toInt_(r.amount, 0),
+        transfer_group_id: String(r.transfer_group_id || '').trim(),
+        ref_month: String(r.ref_month || '').trim(),
+        note: String(r.note || '').trim(),
+        created_by: String(r.created_by || '').trim(),
+        created_at: String(r.created_at || ''),
+        updated_at: String(r.updated_at || '')
+      };
+    });
+
     var editorsRaw = getEditorsList();
 
     return {
@@ -4919,6 +5349,7 @@ function exportRawTablesRecord(authInfo) {
         monthly_bills: monthlyBillsRaw,
         monthly_dues: monthlyDuesRaw,
         settlements: settlementsRaw,
+        fund_ledger: fundLedgerRaw,
         settings: settingsRaw,
         editors: editorsRaw
       },
@@ -4993,6 +5424,7 @@ function importRawTablesRecord(payload, authInfo) {
     ['Monthly_Bills', tables.monthly_bills || []],
     ['Monthly_Dues', tables.monthly_dues || []],
     ['Settlements', tables.settlements || []],
+    ['Club_Fund_Ledger', tables.fund_ledger || []],
     ['Settings', tables.settings || []],
     ['Editors', tables.editors || []]
   ];

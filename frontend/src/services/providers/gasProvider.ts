@@ -24,6 +24,7 @@ import type {
   Session,
   SessionDetailData,
   SettingsMap,
+  TransferFundsPayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
@@ -262,6 +263,21 @@ export const gasProvider: DataProvider = {
     payload: SaveMonthlyFundTransactionsPayload
   ): Promise<MonthlyBillData> {
     return gasPost<MonthlyBillData>('saveMonthlyFundTransactions', idToken, payload);
+  },
+
+  transferBetweenFunds(
+    idToken: string,
+    payload: TransferFundsPayload
+  ): Promise<MonthlyBillData> {
+    return gasPost<MonthlyBillData>('transferBetweenFunds', idToken, payload);
+  },
+
+  deleteFundLedgerEntry(
+    idToken: string,
+    entryId: string,
+    month?: string
+  ): Promise<MonthlyBillData> {
+    return gasPost<MonthlyBillData>('deleteFundLedgerEntry', idToken, { entryId, month });
   },
 
   markDuePaid(

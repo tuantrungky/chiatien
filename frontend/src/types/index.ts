@@ -12,6 +12,13 @@ export type MonthlyBillStatus = 'OPEN' | 'CLOSED';
 export type ShuttleContributionTiming = 'START_OF_MONTH' | 'PREV_MONTH';
 export type ShuttleContributionSettlementMode = 'DEDUCT_NEXT_BILL' | 'PAID_FROM_FUND';
 export type ShuttleSource = 'CLUB_FUND' | 'PAYER';
+export type FundAccountId = 'OPERATING_FUND' | 'RESERVE_FUND';
+export type FundLedgerEntryType =
+  | 'INCOME'
+  | 'EXPENSE'
+  | 'TRANSFER_IN'
+  | 'TRANSFER_OUT'
+  | 'ADJUSTMENT';
 export type FundTransactionType = 'INCOME' | 'EXPENSE';
 export type FundTransactionCategory =
   | 'GIFT_EVENT'
@@ -19,6 +26,8 @@ export type FundTransactionCategory =
   | 'SHUTTLE_REFUND'
   | 'OVERTIME_PAID'
   | 'CUSTOM_MEMBER'
+  | 'MONTH_CLOSE_TRANSFER'
+  | 'RESERVE_TOPUP'
   | 'OTHER';
 export type PaymentMethod = 'VIETQR' | 'CASH' | 'BANK_TRANSFER';
 export type EditorRole = 'ADMIN' | 'EDITOR' | 'MEMBER';
@@ -162,7 +171,40 @@ export interface ClubFundTransaction {
   category: FundTransactionCategory;
   amount: number;
   note: string;
+  fund_id?: FundAccountId;
+  entry_type?: FundLedgerEntryType;
+  transfer_group_id?: string;
+  ref_month?: string;
   created_at?: string;
+}
+
+export interface FundLedgerEntry {
+  entry_id: string;
+  date: string; // YYYY-MM-DD
+  month: string; // YYYY-MM
+  fund_id: FundAccountId;
+  entry_type: FundLedgerEntryType;
+  category: FundTransactionCategory;
+  amount: number; // >= 0 cho INCOME/EXPENSE/TRANSFER_IN/TRANSFER_OUT; có dấu cho ADJUSTMENT
+  transfer_group_id: string;
+  ref_month: string;
+  note: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClubFundSummary {
+  reserveBalance: number;
+  reserveMonthIncome: number;
+  reserveMonthExpense: number;
+  reserveMonthNet: number;
+  operatingCarryOut: number;
+  operatingCashBalance: number;
+  operatingCarryOutBeforeTransfer: number;
+  monthCloseTransferToReserve: number;
+  totalClubCashBalance: number;
+  totalClubProjectedBalance: number;
 }
 
 export interface MonthlyBillDetail {
@@ -449,6 +491,8 @@ export interface DashboardData {
     perMember?: number;
     paidMembersCount?: number;
     totalMembersCount?: number;
+    reserveBalance?: number;
+    operatingCashBalance?: number;
   };
   drinking: {
     periodCost: number;
@@ -481,6 +525,8 @@ export interface MonthlyBillData {
   prevMonthContributions?: ShuttleContributionItem[];
   fundTransactions?: ClubFundTransaction[];
   refundCredits?: ShuttleContributionItem[];
+  fundSummary?: ClubFundSummary;
+  reserveLedgerEntries?: FundLedgerEntry[];
 }
 
 export interface GuestStatSessionItem {
@@ -529,6 +575,7 @@ export interface AllDataResponse {
   schedule: ScheduleData;
   monthlyBill: MonthlyBillData;
   guestStats: GuestStatsData;
+  fundLedger?: FundLedgerEntry[];
 }
 
 // ============================================================================
@@ -729,7 +776,18 @@ export interface SaveMonthlyFundTransactionsPayload {
     category: FundTransactionCategory;
     amount: number;
     note: string;
+    fund_id?: FundAccountId;
+    entry_type?: FundLedgerEntryType;
   }>;
+}
+
+export interface TransferFundsPayload {
+  date: string;
+  month?: string;
+  fromFundId: FundAccountId;
+  toFundId: FundAccountId;
+  amount: number;
+  note: string;
 }
 
 export interface MarkDuePaidPayload {
@@ -741,6 +799,7 @@ export interface CloseMonthPayload {
   month: string;
   actualCostOverride?: number | null;
   carryOutOverride?: number | null;
+  transferToReserve?: number;
 }
 
 export interface UpsertMemberPayload {

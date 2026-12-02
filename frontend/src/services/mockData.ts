@@ -10,6 +10,7 @@
 import type {
   Attendance,
   Editor,
+  FundLedgerEntry,
   Member,
   MonthlyBill,
   MonthlyDue,
@@ -628,5 +629,38 @@ export const initialMockSettlements: Settlement[] = [
     transfer_content: '',
     note: 'Trả tiền mặt tại sân',
     confirmed_by: 'tuantrungky@gmail.com',
+  },
+];
+
+export const initialMockFundLedger: FundLedgerEntry[] = [
+  {
+    entry_id: 'FLG_MOCK_001',
+    date: '2026-11-01',
+    month: '2026-11',
+    fund_id: 'RESERVE_FUND',
+    entry_type: 'INCOME',
+    category: 'RESERVE_TOPUP',
+    amount: 500000,
+    transfer_group_id: '',
+    ref_month: '',
+    note: 'Quỹ dự phòng đầu kỳ CLB',
+    created_by: 'tuantrungky@gmail.com',
+    created_at: '2026-11-01T08:00:00+07:00',
+    updated_at: '2026-11-01T08:00:00+07:00',
+  },
+  {
+    entry_id: 'FLG_MOCK_002',
+    date: '2026-11-22',
+    month: '2026-11',
+    fund_id: 'RESERVE_FUND',
+    entry_type: 'EXPENSE',
+    category: 'GIFT_EVENT',
+    amount: 150000,
+    transfer_group_id: '',
+    ref_month: '',
+    note: 'Mua bánh sinh nhật thành viên T11',
+    created_by: 'tuantrungky@gmail.com',
+    created_at: '2026-11-22T20:00:00+07:00',
+    updated_at: '2026-11-22T20:00:00+07:00',
   },
 ];

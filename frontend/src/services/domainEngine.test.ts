@@ -9,6 +9,7 @@ import {
   planCloseMonth,
   planConfirmPayment,
   planCreateSession,
+  planDeleteFundLedgerEntry,
   planDeleteSession,
   planIssueMonthlyBill,
   planLinkMemberEmail,
@@ -16,6 +17,7 @@ import {
   planMarkDuePaid,
   planSaveMonthlyContributions,
   planSaveMonthlyFundTransactions,
+  planTransferBetweenFunds,
   planUndoSettlement,
   planUpdateSession,
   planUpsertMember,
@@ -1089,5 +1091,238 @@ describe('domainEngine - SheetService.gs Parity', () => {
     expect(p2.result.updatedDebts.drinking.simplifiedTransfers).toHaveLength(0);
     expect(p2.result.updatedDebts.drinking.imbalanceAmount).toBe(0);
     expect(dsState.attendance.every((a) => a.is_paid)).toBe(true);
+  });
+
+  it('Quỹ Giai đoạn 1: Tách OPERATING_FUND và RESERVE_FUND không làm méo carry_out Quỹ Sân tháng', () => {
+    const ds = createTestDataset();
+    ds.sessions = [];
+    ds.attendance = [];
+    ds.monthly_bills = [];
+    ds.monthly_dues = [];
+    ds.fund_ledger = [];
+
+    const issuePlan = planIssueMonthlyBill(
+      ds,
+      {
+        month: '2026-11',
+        estimate: 1000000,
+        courtFee: 1000000,
+        memberIds: ['MEM_001', 'MEM_002'],
+      },
+      'tuantrungky@gmail.com'
+    );
+    let dsState = applyMutationPlanToDataset(ds, issuePlan);
+
+    // Lưu 1 khoản Quỹ Dự phòng (+500k, -150k -> net +350k) và 1 khoản Quỹ Sân (-100k)
+    const txPlan = planSaveMonthlyFundTransactions(
+      dsState,
+      {
+        month: '2026-11',
+        transactions: [
+          {
+            date: '2026-11-05',
+            type: 'INCOME',
+            fund_id: 'RESERVE_FUND',
+            category: 'RESERVE_TOPUP',
+            amount: 500000,
+            note: 'Thu quỹ dự phòng',
+          },
+          {
+            date: '2026-11-12',
+            type: 'EXPENSE',
+            fund_id: 'RESERVE_FUND',
+            category: 'GIFT_EVENT',
+            amount: 150000,
+            note: 'Bánh sinh nhật',
+          },
+          {
+            date: '2026-11-20',
+            type: 'EXPENSE',
+            fund_id: 'OPERATING_FUND',
+            category: 'OVERTIME_PAID',
+            amount: 100000,
+            note: 'Chi thêm giờ sân',
+          },
+        ],
+      },
+      'tuantrungky@gmail.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, txPlan);
+
+    const novData = buildMonthlyBillData(dsState, '2026-11');
+    // RESERVE_FUND = +500k - 150k = 350k, hoàn toàn tách khỏi carry_out Quỹ Sân
+    expect(novData.fundSummary?.reserveBalance).toBe(350000);
+    expect(novData.fundSummary?.reserveMonthIncome).toBe(500000);
+    expect(novData.fundSummary?.reserveMonthExpense).toBe(150000);
+    // Quỹ Sân: billed 1.000.000 - actual 1.000.000 - operating expense 100.000 = -100.000
+    expect(novData.bill.carry_out).toBe(-100000);
+
+    // Sang T12: Quỹ Dự phòng vẫn giữ nguyên 350.000đ xuyên tháng
+    const decData = buildMonthlyBillData(dsState, '2026-12');
+    expect(decData.fundSummary?.reserveBalance).toBe(350000);
+    expect(decData.bill.carry_in).toBe(-100000);
+  });
+
+  it('Quỹ Giai đoạn 1: Tương thích ngược bill_detail.fundTransactions cũ và tự migrate sạch sang fund_ledger', () => {
+    const ds = createTestDataset();
+    ds.sessions = [];
+    ds.attendance = [];
+    ds.monthly_dues = [];
+    ds.fund_ledger = [];
+    ds.monthly_bills = [
+      {
+        ...initialMockMonthlyBills[0],
+        month: '2026-11',
+        estimate: 1000000,
+        carry_in: 0,
+        billed_total: 1000000,
+        actual_cost: 1000000,
+        guest_income: 0,
+        carry_out: 200000,
+        bill_detail: JSON.stringify({
+          fundTransactions: [
+            {
+              id: 'FND_LEGACY_1',
+              date: '2026-11-10',
+              type: 'INCOME',
+              category: 'INTERCLUB',
+              amount: 200000,
+              note: 'Giao lưu cũ',
+            },
+          ],
+        }),
+      },
+    ];
+
+    const beforeSave = buildMonthlyBillData(ds, '2026-11');
+    expect(beforeSave.fundTransactions).toHaveLength(1);
+    expect(beforeSave.bill.fund_transactions_net).toBe(200000);
+
+    // Khi lưu lại sổ quỹ, dữ liệu được ghi vào fund_ledger và dọn bill_detail.fundTransactions để không đếm trùng
+    const savePlan = planSaveMonthlyFundTransactions(
+      ds,
+      {
+        month: '2026-11',
+        transactions: [
+          {
+            id: 'FND_LEGACY_1',
+            date: '2026-11-10',
+            type: 'INCOME',
+            fund_id: 'OPERATING_FUND',
+            category: 'INTERCLUB',
+            amount: 200000,
+            note: 'Giao lưu cũ',
+          },
+        ],
+      },
+      'tuantrungky@gmail.com'
+    );
+    const dsAfter = applyMutationPlanToDataset(ds, savePlan);
+    expect(dsAfter.fund_ledger).toHaveLength(1);
+    const afterBillDetail = JSON.parse(dsAfter.monthly_bills[0].bill_detail || '{}') as {
+      fundTransactions?: unknown[];
+    };
+    expect(afterBillDetail.fundTransactions).toEqual([]);
+    const afterData = buildMonthlyBillData(dsAfter, '2026-11');
+    expect(afterData.fundTransactions).toHaveLength(1);
+    expect(afterData.bill.fund_transactions_net).toBe(200000);
+  });
+
+  it('Quỹ Giai đoạn 1: planCloseMonth hỗ trợ kết chuyển dư sang Quỹ Dự phòng & rút bù thiếu idempotent', () => {
+    const ds = createTestDataset();
+    ds.sessions = [];
+    ds.attendance = [];
+    ds.monthly_bills = [];
+    ds.monthly_dues = [];
+    ds.fund_ledger = [];
+
+    const issuePlan = planIssueMonthlyBill(
+      ds,
+      {
+        month: '2026-11',
+        estimate: 1000000,
+        courtFee: 1000000,
+        memberIds: ['MEM_001', 'MEM_002'],
+      },
+      'tuantrungky@gmail.com'
+    );
+    let dsState = applyMutationPlanToDataset(ds, issuePlan);
+
+    // Thực chi chỉ 717.000đ -> dư sân 283.000đ; kết chuyển toàn bộ 283.000đ sang Quỹ Dự phòng
+    const close1 = planCloseMonth(
+      dsState,
+      { month: '2026-11', actualCostOverride: 717000, transferToReserve: 283000 },
+      'tuantrungky@gmail.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, close1);
+    expect(close1.result.bill.carry_out).toBe(0);
+    expect(close1.result.fundSummary?.reserveBalance).toBe(283000);
+    expect(close1.result.fundSummary?.operatingCarryOutBeforeTransfer).toBe(283000);
+    expect(close1.result.fundSummary?.monthCloseTransferToReserve).toBe(283000);
+
+    // Chốt lại cùng tháng: chỉ giữ 183.000đ vào Dự phòng, còn 100.000đ chuyển sân tháng sau (idempotent)
+    const close2 = planCloseMonth(
+      dsState,
+      { month: '2026-11', actualCostOverride: 717000, transferToReserve: 183000 },
+      'tuantrungky@gmail.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, close2);
+    expect(close2.result.bill.carry_out).toBe(100000);
+    expect(close2.result.fundSummary?.reserveBalance).toBe(183000);
+    expect(close2.result.fundSummary?.totalClubProjectedBalance).toBe(283000);
+
+    // Tháng 12 thiếu 150.000đ -> rút 50.000đ từ Quỹ Dự phòng bù thiếu
+    const issueDec = planIssueMonthlyBill(
+      dsState,
+      {
+        month: '2026-12',
+        estimate: 1000000,
+        courtFee: 1000000,
+        memberIds: ['MEM_001', 'MEM_002'],
+      },
+      'tuantrungky@gmail.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, issueDec);
+    const closeDec = planCloseMonth(
+      dsState,
+      { month: '2026-12', actualCostOverride: 1150000, transferToReserve: -50000 },
+      'tuantrungky@gmail.com'
+    );
+    expect(closeDec.result.fundSummary?.reserveBalance).toBe(133000); // 183k - 50k
+    // carryIn 100k + billed 900k - actual 1150k + rút 50k = -100k
+    expect(closeDec.result.bill.carry_out).toBe(-100000);
+  });
+
+  it('Quỹ Giai đoạn 1: planTransferBetweenFunds tạo cặp bút toán cân bằng & planDeleteFundLedgerEntry xóa cả cặp', () => {
+    const ds = createTestDataset();
+    ds.sessions = [];
+    ds.attendance = [];
+    ds.monthly_bills = [];
+    ds.monthly_dues = [];
+    ds.fund_ledger = [];
+
+    const xfrPlan = planTransferBetweenFunds(
+      ds,
+      {
+        date: '2026-11-25',
+        month: '2026-11',
+        fromFundId: 'OPERATING_FUND',
+        toFundId: 'RESERVE_FUND',
+        amount: 200000,
+        note: 'Trích quỹ dự phòng',
+      },
+      'tuantrungky@gmail.com'
+    );
+    const dsAfterXfr = applyMutationPlanToDataset(ds, xfrPlan);
+    expect(dsAfterXfr.fund_ledger).toHaveLength(2);
+    expect(xfrPlan.result.fundSummary?.reserveBalance).toBe(200000);
+    expect(xfrPlan.result.bill.fund_transactions_net).toBe(-200000);
+
+    const outId = dsAfterXfr.fund_ledger![0].entry_id;
+    const delPlan = planDeleteFundLedgerEntry(dsAfterXfr, outId, '2026-11');
+    const dsAfterDel = applyMutationPlanToDataset(dsAfterXfr, delPlan);
+    expect(dsAfterDel.fund_ledger).toHaveLength(0);
+    expect(delPlan.result.fundSummary?.reserveBalance).toBe(0);
+    expect(delPlan.result.bill.fund_transactions_net).toBe(0);
   });
 });

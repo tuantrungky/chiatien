@@ -8,6 +8,7 @@ import type {
   AllDataResponse,
   Attendance,
   CloseMonthPayload,
+  ClubFundSummary,
   ClubFundTransaction,
   ConfirmPaymentPayload,
   ConfirmPaymentResponse,
@@ -16,6 +17,9 @@ import type {
   DashboardData,
   Editor,
   EditorRole,
+  FundAccountId,
+  FundLedgerEntry,
+  FundLedgerEntryType,
   FundTransactionCategory,
   FundTransactionType,
   GenerateSchedulePayload,
@@ -46,6 +50,7 @@ import type {
   ShuttleContributionItem,
   ShuttleContributionSettlementMode,
   ShuttleContributionTiming,
+  TransferFundsPayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
@@ -185,8 +190,71 @@ const VALID_FUND_CATEGORIES = new Set<FundTransactionCategory>([
   'SHUTTLE_REFUND',
   'OVERTIME_PAID',
   'CUSTOM_MEMBER',
+  'MONTH_CLOSE_TRANSFER',
+  'RESERVE_TOPUP',
   'OTHER',
 ]);
+
+export function normalizeFundId(raw: unknown): FundAccountId {
+  return String(raw || '').trim().toUpperCase() === 'RESERVE_FUND'
+    ? 'RESERVE_FUND'
+    : 'OPERATING_FUND';
+}
+
+export function normalizeFundLedgerEntryType(
+  raw: unknown,
+  fallbackType: FundTransactionType = 'EXPENSE'
+): FundLedgerEntryType {
+  const up = String(raw || '').trim().toUpperCase();
+  if (
+    up === 'INCOME' ||
+    up === 'EXPENSE' ||
+    up === 'TRANSFER_IN' ||
+    up === 'TRANSFER_OUT' ||
+    up === 'ADJUSTMENT'
+  ) {
+    return up;
+  }
+  return fallbackType === 'INCOME' ? 'INCOME' : 'EXPENSE';
+}
+
+export function getFundEntrySignedAmount(entry: {
+  entry_type?: FundLedgerEntryType;
+  type?: FundTransactionType;
+  amount: number;
+}): number {
+  const rawAmt = Math.round(Number(entry.amount) || 0);
+  const et = entry.entry_type || (entry.type === 'INCOME' ? 'INCOME' : 'EXPENSE');
+  if (et === 'INCOME' || et === 'TRANSFER_IN') return Math.abs(rawAmt);
+  if (et === 'EXPENSE' || et === 'TRANSFER_OUT') return -Math.abs(rawAmt);
+  // ADJUSTMENT: giữ nguyên dấu của rawAmt (hoặc đảo dấu nếu có type === 'EXPENSE' & rawAmt > 0 từ legacy)
+  if (entry.type === 'EXPENSE' && rawAmt > 0) return -rawAmt;
+  return rawAmt;
+}
+
+export function lastDayOfMonthStr(monthStr: string): string {
+  const [y, m] = monthStr.split('-').map(Number);
+  if (!y || !m) return `${monthStr}-28`;
+  const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  return `${monthStr}-${String(lastDay).padStart(2, '0')}`;
+}
+
+export function fundLedgerEntryToTransaction(e: FundLedgerEntry): ClubFundTransaction {
+  const signed = getFundEntrySignedAmount(e);
+  return {
+    id: e.entry_id,
+    date: e.date,
+    type: signed >= 0 ? 'INCOME' : 'EXPENSE',
+    category: VALID_FUND_CATEGORIES.has(e.category) ? e.category : 'OTHER',
+    amount: Math.abs(signed),
+    note: e.note || '',
+    fund_id: normalizeFundId(e.fund_id),
+    entry_type: e.entry_type,
+    transfer_group_id: e.transfer_group_id || '',
+    ref_month: e.ref_month || '',
+    created_at: e.created_at || '',
+  };
+}
 
 export function normalizeFundTransactionsList(
   rawList: unknown,
@@ -197,14 +265,27 @@ export function normalizeFundTransactionsList(
   const out: ClubFundTransaction[] = [];
   rawList.forEach((rawIt, idx) => {
     const it = (rawIt || {}) as Record<string, unknown>;
-    const amount = Math.max(0, Math.round(Number(it.amount) || 0));
-    if (amount <= 0) return;
+    const rawNum = Math.round(Number(it.amount) || 0);
+    if (rawNum === 0) return;
     const rawType = String(it.type || '').trim().toUpperCase();
-    const type: FundTransactionType = rawType === 'INCOME' ? 'INCOME' : 'EXPENSE';
+    const fallbackType: FundTransactionType =
+      rawType === 'INCOME' || (rawType === '' && rawNum > 0) ? 'INCOME' : 'EXPENSE';
+    const entryType = normalizeFundLedgerEntryType(it.entry_type ?? it.entryType, fallbackType);
+    const type: FundTransactionType =
+      entryType === 'INCOME' || entryType === 'TRANSFER_IN'
+        ? 'INCOME'
+        : entryType === 'EXPENSE' || entryType === 'TRANSFER_OUT'
+        ? 'EXPENSE'
+        : rawNum < 0 || rawType === 'EXPENSE'
+        ? 'EXPENSE'
+        : 'INCOME';
+    const amount = Math.abs(rawNum);
+    if (amount <= 0) return;
     const rawCat = String(it.category || '').trim().toUpperCase() as FundTransactionCategory;
     const category: FundTransactionCategory = VALID_FUND_CATEGORIES.has(rawCat) ? rawCat : 'OTHER';
     const dateRaw = String(it.date || '').trim();
     const date = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : `${targetMonth}-01`;
+    const fundId = normalizeFundId(it.fund_id ?? it.fundId);
     out.push({
       id: String(it.id || generateEntityId('FND', String(idx))),
       date,
@@ -212,10 +293,88 @@ export function normalizeFundTransactionsList(
       category,
       amount,
       note: String(it.note || '').trim(),
+      fund_id: fundId,
+      entry_type: entryType,
+      ...(it.transfer_group_id ? { transfer_group_id: String(it.transfer_group_id) } : {}),
+      ...(it.ref_month ? { ref_month: String(it.ref_month) } : {}),
       created_at: String(it.created_at || now),
     });
   });
   return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export function collectEffectiveFundLedgerEntries(dataset: ClubDataset): FundLedgerEntry[] {
+  const byId = new Map<string, FundLedgerEntry>();
+  for (const raw of dataset.fund_ledger || []) {
+    if (!raw || !raw.entry_id) continue;
+    const entryType = normalizeFundLedgerEntryType(raw.entry_type);
+    const rawAmt = Math.round(Number(raw.amount) || 0);
+    if (rawAmt === 0) continue;
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(String(raw.date || '').trim())
+      ? String(raw.date).trim()
+      : `${String(raw.month || getTodayDateStr().slice(0, 7)).trim()}-01`;
+    const month = /^\d{4}-\d{2}$/.test(String(raw.month || '').trim())
+      ? String(raw.month).trim()
+      : date.slice(0, 7);
+    const rawCat = String(raw.category || '').trim().toUpperCase() as FundTransactionCategory;
+    byId.set(raw.entry_id, {
+      entry_id: String(raw.entry_id),
+      date,
+      month,
+      fund_id: normalizeFundId(raw.fund_id),
+      entry_type: entryType,
+      category: VALID_FUND_CATEGORIES.has(rawCat) ? rawCat : 'OTHER',
+      amount: entryType === 'ADJUSTMENT' ? rawAmt : Math.abs(rawAmt),
+      transfer_group_id: String(raw.transfer_group_id || ''),
+      ref_month: String(raw.ref_month || ''),
+      note: String(raw.note || '').trim(),
+      created_by: String(raw.created_by || ''),
+      created_at: String(raw.created_at || ''),
+      updated_at: String(raw.updated_at || raw.created_at || ''),
+    });
+  }
+
+  for (const bill of dataset.monthly_bills || []) {
+    if (!bill?.bill_detail) continue;
+    try {
+      const parsed = JSON.parse(bill.bill_detail) as MonthlyBillDetail;
+      const legacyTxs = normalizeFundTransactionsList(parsed?.fundTransactions, bill.month);
+      for (const tx of legacyTxs) {
+        if (byId.has(tx.id)) continue;
+        const entryType = normalizeFundLedgerEntryType(tx.entry_type, tx.type);
+        const signed =
+          entryType === 'ADJUSTMENT'
+            ? tx.type === 'EXPENSE'
+              ? -Math.abs(tx.amount)
+              : Math.abs(tx.amount)
+            : Math.abs(tx.amount);
+        byId.set(tx.id, {
+          entry_id: tx.id,
+          date: tx.date,
+          month: bill.month,
+          fund_id: normalizeFundId(tx.fund_id),
+          entry_type: entryType,
+          category: VALID_FUND_CATEGORIES.has(tx.category) ? tx.category : 'OTHER',
+          amount: signed,
+          transfer_group_id: String(tx.transfer_group_id || ''),
+          ref_month: String(tx.ref_month || ''),
+          note: tx.note || '',
+          created_by: bill.created_by || '',
+          created_at: tx.created_at || bill.updated_at || '',
+          updated_at: bill.updated_at || tx.created_at || '',
+        });
+      }
+    } catch {
+      // ignore invalid bill_detail
+    }
+  }
+
+  return Array.from(byId.values()).sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      a.created_at.localeCompare(b.created_at) ||
+      a.entry_id.localeCompare(b.entry_id)
+  );
 }
 
 export function buildSettingsMapFromRows(rows: SettingRow[]): SettingsMap {
@@ -317,6 +476,7 @@ function cloneDataset(dataset: ClubDataset): ClubDataset {
     monthly_bills: structuredClone(dataset.monthly_bills),
     monthly_dues: structuredClone(dataset.monthly_dues),
     settlements: structuredClone(dataset.settlements),
+    fund_ledger: dataset.fund_ledger ? structuredClone(dataset.fund_ledger) : [],
     editors: structuredClone(dataset.editors),
   };
 }
@@ -391,6 +551,9 @@ export function applyMutationPlanToDataset(
 
   next.settlements = deleteTable(next.settlements as unknown as Record<string, unknown>[], 'settlement_id', deletes.settlements) as unknown as Settlement[];
   next.settlements = upsertTable(next.settlements as unknown as Record<string, unknown>[], 'settlement_id', upserts.settlements) as unknown as Settlement[];
+
+  next.fund_ledger = deleteTable((next.fund_ledger || []) as unknown as Record<string, unknown>[], 'entry_id', deletes.fund_ledger) as unknown as FundLedgerEntry[];
+  next.fund_ledger = upsertTable((next.fund_ledger || []) as unknown as Record<string, unknown>[], 'entry_id', upserts.fund_ledger) as unknown as FundLedgerEntry[];
 
   next.editors = deleteTable(next.editors as unknown as Record<string, unknown>[], 'email', deletes.editors) as unknown as Editor[];
   next.editors = upsertTable(next.editors as unknown as Record<string, unknown>[], 'email', upserts.editors) as unknown as Editor[];
@@ -566,17 +729,47 @@ export function buildMonthlyBillData(
     parsedBillDetail.refundCreditsTotal !== undefined
       ? Math.max(0, Math.round(Number(parsedBillDetail.refundCreditsTotal) || 0))
       : refundCredits.reduce((s, r) => s + (Number(r.amount) || 0), 0);
-  const fundTransactions = normalizeFundTransactionsList(
-    parsedBillDetail.fundTransactions,
-    targetMonth
-  );
+  const allLedger = collectEffectiveFundLedgerEntries(dataset);
+  const reserveBalance = allLedger
+    .filter((e) => e.fund_id === 'RESERVE_FUND')
+    .reduce((sum, e) => sum + getFundEntrySignedAmount(e), 0);
+
+  const monthLedger = allLedger.filter((e) => e.month === targetMonth);
+  const operatingEntries = monthLedger.filter((e) => e.fund_id === 'OPERATING_FUND');
+  const reserveEntries = monthLedger.filter((e) => e.fund_id === 'RESERVE_FUND');
+
   let fundIncomeTotal = 0;
   let fundExpenseTotal = 0;
-  for (const tx of fundTransactions) {
-    if (tx.type === 'INCOME') fundIncomeTotal += tx.amount;
-    else fundExpenseTotal += tx.amount;
+  for (const e of operatingEntries) {
+    const signed = getFundEntrySignedAmount(e);
+    if (signed >= 0) fundIncomeTotal += signed;
+    else fundExpenseTotal += Math.abs(signed);
   }
   const fundTransactionsNet = fundIncomeTotal - fundExpenseTotal;
+
+  let reserveMonthIncome = 0;
+  let reserveMonthExpense = 0;
+  for (const e of reserveEntries) {
+    const signed = getFundEntrySignedAmount(e);
+    if (signed >= 0) reserveMonthIncome += signed;
+    else reserveMonthExpense += Math.abs(signed);
+  }
+  const reserveMonthNet = reserveMonthIncome - reserveMonthExpense;
+
+  const monthCloseTransferToReserve = allLedger
+    .filter(
+      (e) =>
+        e.ref_month === targetMonth &&
+        e.category === 'MONTH_CLOSE_TRANSFER' &&
+        e.fund_id === 'RESERVE_FUND'
+    )
+    .reduce((sum, e) => sum + getFundEntrySignedAmount(e), 0);
+
+  const fundTransactions = monthLedger.map(fundLedgerEntryToTransaction);
+  const reserveLedgerEntries = allLedger
+    .filter((e) => e.fund_id === 'RESERVE_FUND')
+    .sort((a, b) => b.date.localeCompare(a.date) || b.created_at.localeCompare(a.created_at))
+    .slice(0, 50);
 
   const contributions = normalizeContributionsList(
     parseContributionsSafe(billRow?.shuttle_contributions),
@@ -614,6 +807,19 @@ export function buildMonthlyBillData(
     actualCost -
     refundCreditsTotal -
     paidFromFundContribsTotal;
+
+  const fundSummary: ClubFundSummary = {
+    reserveBalance,
+    reserveMonthIncome,
+    reserveMonthExpense,
+    reserveMonthNet,
+    operatingCarryOut: carryOut,
+    operatingCashBalance: cashBalance,
+    operatingCarryOutBeforeTransfer: carryOut + monthCloseTransferToReserve,
+    monthCloseTransferToReserve,
+    totalClubCashBalance: cashBalance + reserveBalance,
+    totalClubProjectedBalance: carryOut + reserveBalance,
+  };
 
   const bill: MonthlyBill = {
     month: targetMonth,
@@ -720,17 +926,12 @@ export function buildMonthlyBillData(
   }
 
   let prevOvertimePaidFromFund = 0;
-  if (prevRow?.bill_detail) {
-    try {
-      const prevParsed = JSON.parse(prevRow.bill_detail) as MonthlyBillDetail;
-      const prevTxs = normalizeFundTransactionsList(prevParsed?.fundTransactions, prevMonth);
-      for (const tx of prevTxs) {
-        if (tx.type === 'EXPENSE' && tx.category === 'OVERTIME_PAID') {
-          prevOvertimePaidFromFund += tx.amount;
-        }
+  for (const e of allLedger) {
+    if (e.month === prevMonth && e.category === 'OVERTIME_PAID') {
+      const signed = getFundEntrySignedAmount(e);
+      if (signed < 0) {
+        prevOvertimePaidFromFund += Math.abs(signed);
       }
-    } catch {
-      // ignore invalid prev bill_detail
     }
   }
   suggestedPrevOvertime = Math.max(0, suggestedPrevOvertime - prevOvertimePaidFromFund);
@@ -769,6 +970,8 @@ export function buildMonthlyBillData(
     ],
     fundTransactions,
     refundCredits,
+    fundSummary,
+    reserveLedgerEntries,
   };
 }
 
@@ -1055,6 +1258,8 @@ export function buildDashboardData(
       perMember: monthlyBill.bill.per_member,
       paidMembersCount: monthlyBill.dues.filter((d) => d.is_paid).length,
       totalMembersCount: monthlyBill.dues.length,
+      reserveBalance: monthlyBill.fundSummary?.reserveBalance ?? 0,
+      operatingCashBalance: monthlyBill.fundSummary?.operatingCashBalance ?? 0,
     },
     drinking: {
       periodCost: drinkCost,
@@ -1131,6 +1336,7 @@ export function buildAllData(
     schedule: buildScheduleData(dataset, targetMonth),
     monthlyBill: buildMonthlyBillData(dataset, targetMonth),
     guestStats: buildGuestStatsData(dataset, targetMonth),
+    fundLedger: collectEffectiveFundLedgerEntries(dataset),
   };
 }
 
@@ -3004,6 +3210,51 @@ export function planSaveMonthlyFundTransactions(
   const now = nowIsoVN();
   const normalized = normalizeFundTransactionsList(payload.transactions || [], targetMonth, now);
 
+  const existingManualEntries = (dataset.fund_ledger || []).filter(
+    (e) =>
+      e.month === targetMonth &&
+      e.entry_type !== 'TRANSFER_IN' &&
+      e.entry_type !== 'TRANSFER_OUT'
+  );
+  const existingCreatedAtById = new Map(
+    existingManualEntries.map((e) => [e.entry_id, e.created_at])
+  );
+  const existingCreatedByById = new Map(
+    existingManualEntries.map((e) => [e.entry_id, e.created_by])
+  );
+
+  const nextEntries: FundLedgerEntry[] = normalized
+    .filter((tx) => tx.entry_type !== 'TRANSFER_IN' && tx.entry_type !== 'TRANSFER_OUT')
+    .map((tx) => {
+      const entryType = normalizeFundLedgerEntryType(tx.entry_type, tx.type);
+      const signedOrAbs =
+        entryType === 'ADJUSTMENT'
+          ? tx.type === 'EXPENSE'
+            ? -Math.abs(tx.amount)
+            : Math.abs(tx.amount)
+          : Math.abs(tx.amount);
+      return {
+        entry_id: tx.id,
+        date: tx.date,
+        month: targetMonth,
+        fund_id: normalizeFundId(tx.fund_id),
+        entry_type: entryType,
+        category: tx.category,
+        amount: signedOrAbs,
+        transfer_group_id: tx.transfer_group_id || '',
+        ref_month: tx.ref_month || '',
+        note: tx.note || '',
+        created_by: existingCreatedByById.get(tx.id) || editorEmail,
+        created_at: existingCreatedAtById.get(tx.id) || tx.created_at || now,
+        updated_at: now,
+      };
+    });
+
+  const nextIdSet = new Set(nextEntries.map((e) => e.entry_id));
+  const deleteIds = existingManualEntries
+    .map((e) => e.entry_id)
+    .filter((id) => !nextIdSet.has(id));
+
   const existing = dataset.monthly_bills.find((b) => b.month === targetMonth);
   const current = buildMonthlyBillData(dataset, targetMonth);
   let parsedDetail: MonthlyBillDetail = {};
@@ -3016,32 +3267,146 @@ export function planSaveMonthlyFundTransactions(
       parsedDetail = {};
     }
   }
-  const nextDetailStr = JSON.stringify({
-    ...parsedDetail,
-    fundTransactions: normalized,
-  });
 
-  const nextBill: MonthlyBill = stripTransientMonthlyBillFields(
-    existing
-      ? {
-          ...existing,
-          bill_detail: nextDetailStr,
-          updated_at: now,
-        }
-      : {
-          ...current.bill,
-          bill_detail: nextDetailStr,
-          created_by: editorEmail,
-          updated_at: now,
-        }
-  );
+  const upserts: Partial<Record<CollectionKey, MutationUpsertItem[]>> = {};
+  if (nextEntries.length > 0) {
+    upserts.fund_ledger = nextEntries.map((e) => ({
+      id: e.entry_id,
+      data: e as unknown as Record<string, unknown>,
+    }));
+  }
+
+  // Nếu bill cũ đang nhúng fundTransactions trong bill_detail -> dọn về [] để tránh đếm trùng sau khi chuyển sang fund_ledger
+  const hasLegacyInBill =
+    Array.isArray(parsedDetail.fundTransactions) && parsedDetail.fundTransactions.length > 0;
+  if (hasLegacyInBill && existing) {
+    const nextDetailStr = JSON.stringify({
+      ...parsedDetail,
+      fundTransactions: [],
+    });
+    const nextBill: MonthlyBill = stripTransientMonthlyBillFields({
+      ...existing,
+      bill_detail: nextDetailStr,
+      updated_at: now,
+    });
+    upserts.monthly_bills = [
+      { id: targetMonth, data: nextBill as unknown as Record<string, unknown> },
+    ];
+  }
+
+  const plan: BatchMutationPlan<MonthlyBillData> = {
+    upserts,
+    deletes: deleteIds.length > 0 ? { fund_ledger: deleteIds } : {},
+    result: current,
+  };
+  const nextDataset = applyMutationPlanToDataset(dataset, plan);
+  plan.result = buildMonthlyBillData(nextDataset, targetMonth);
+  return plan;
+}
+
+export function planTransferBetweenFunds(
+  dataset: ClubDataset,
+  payload: TransferFundsPayload,
+  editorEmail: string
+): BatchMutationPlan<MonthlyBillData> {
+  const fromFundId = normalizeFundId(payload.fromFundId);
+  const toFundId = normalizeFundId(payload.toFundId);
+  if (fromFundId === toFundId) {
+    throw new ApiClientError('BAD_REQUEST', 'Quỹ nguồn và quỹ đích phải khác nhau.', 400);
+  }
+  const amount = Math.max(0, Math.round(Number(payload.amount) || 0));
+  if (amount <= 0) {
+    throw new ApiClientError('BAD_REQUEST', 'Số tiền kết chuyển phải lớn hơn 0.', 400);
+  }
+  const dateRaw = String(payload.date || getTodayDateStr()).trim();
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : getTodayDateStr();
+  const targetMonth =
+    payload.month && /^\d{4}-\d{2}$/.test(payload.month.trim())
+      ? payload.month.trim()
+      : date.slice(0, 7);
+  const now = nowIsoVN();
+  const groupId = generateEntityId('XFR');
+  const note =
+    String(payload.note || '').trim() ||
+    (fromFundId === 'OPERATING_FUND'
+      ? 'Kết chuyển sang Quỹ Dự phòng CLB'
+      : 'Rút từ Quỹ Dự phòng sang Quỹ Sân tháng');
+
+  const outEntry: FundLedgerEntry = {
+    entry_id: generateEntityId('FLG', 'OUT'),
+    date,
+    month: targetMonth,
+    fund_id: fromFundId,
+    entry_type: 'TRANSFER_OUT',
+    category: 'OTHER',
+    amount,
+    transfer_group_id: groupId,
+    ref_month: '',
+    note,
+    created_by: editorEmail,
+    created_at: now,
+    updated_at: now,
+  };
+  const inEntry: FundLedgerEntry = {
+    entry_id: generateEntityId('FLG', 'IN'),
+    date,
+    month: targetMonth,
+    fund_id: toFundId,
+    entry_type: 'TRANSFER_IN',
+    category: 'OTHER',
+    amount,
+    transfer_group_id: groupId,
+    ref_month: '',
+    note,
+    created_by: editorEmail,
+    created_at: now,
+    updated_at: now,
+  };
 
   const plan: BatchMutationPlan<MonthlyBillData> = {
     upserts: {
-      monthly_bills: [{ id: targetMonth, data: nextBill as unknown as Record<string, unknown> }],
+      fund_ledger: [
+        { id: outEntry.entry_id, data: outEntry as unknown as Record<string, unknown> },
+        { id: inEntry.entry_id, data: inEntry as unknown as Record<string, unknown> },
+      ],
     },
     deletes: {},
-    result: current,
+    result: buildMonthlyBillData(dataset, targetMonth),
+  };
+  const nextDataset = applyMutationPlanToDataset(dataset, plan);
+  plan.result = buildMonthlyBillData(nextDataset, targetMonth);
+  return plan;
+}
+
+export function planDeleteFundLedgerEntry(
+  dataset: ClubDataset,
+  entryId: string,
+  monthHint?: string
+): BatchMutationPlan<MonthlyBillData> {
+  const cleanId = String(entryId || '').trim();
+  if (!cleanId) {
+    throw new ApiClientError('BAD_REQUEST', 'Thiếu entryId cần xóa.', 400);
+  }
+  const allLedger = dataset.fund_ledger || [];
+  const target = allLedger.find((e) => e.entry_id === cleanId);
+  if (!target) {
+    throw new ApiClientError('NOT_FOUND', `Không tìm thấy bút toán quỹ ${cleanId}`, 404);
+  }
+  const targetMonth =
+    monthHint && /^\d{4}-\d{2}$/.test(monthHint.trim())
+      ? monthHint.trim()
+      : target.month || getTodayDateStr().slice(0, 7);
+
+  const deleteIds = target.transfer_group_id
+    ? allLedger
+        .filter((e) => e.transfer_group_id === target.transfer_group_id)
+        .map((e) => e.entry_id)
+    : [target.entry_id];
+
+  const plan: BatchMutationPlan<MonthlyBillData> = {
+    upserts: {},
+    deletes: { fund_ledger: deleteIds },
+    result: buildMonthlyBillData(dataset, targetMonth),
   };
   const nextDataset = applyMutationPlanToDataset(dataset, plan);
   plan.result = buildMonthlyBillData(nextDataset, targetMonth);
@@ -3123,6 +3488,83 @@ export function planCloseMonth(
   let carryOut: number;
   let nextActualCostOverride = existing?.actual_cost_override ?? current.bill.actual_cost_override ?? null;
 
+  const hasTransferToReserve =
+    payload.transferToReserve !== undefined &&
+    payload.transferToReserve !== null &&
+    Number.isFinite(Number(payload.transferToReserve));
+  const now = nowIsoVN();
+  const upserts: Partial<Record<CollectionKey, MutationUpsertItem[]>> = {};
+  const deletes: Partial<Record<CollectionKey, string[]>> = {};
+
+  let nextOperatingFundNet = current.bill.fund_transactions_net || 0;
+  if (hasTransferToReserve) {
+    const transferAmt = Math.round(Number(payload.transferToReserve));
+    const existingCloseEntries = (dataset.fund_ledger || []).filter(
+      (e) => e.ref_month === targetMonth && e.category === 'MONTH_CLOSE_TRANSFER'
+    );
+    const oldOpTransferNet = existingCloseEntries
+      .filter((e) => e.fund_id === 'OPERATING_FUND')
+      .reduce((s, e) => s + getFundEntrySignedAmount(e), 0);
+    const operatingNetBase = nextOperatingFundNet - oldOpTransferNet;
+
+    const newEntries: FundLedgerEntry[] = [];
+    if (transferAmt !== 0) {
+      const groupId = `XFR_CLOSE_${targetMonth}`;
+      const closeDate = lastDayOfMonthStr(targetMonth);
+      const monthLabelShort = `T${targetMonth.slice(5, 7)}/${targetMonth.slice(0, 4)}`;
+      const note =
+        transferAmt > 0
+          ? `Kết chuyển dư sân ${monthLabelShort} sang Quỹ Dự phòng CLB`
+          : `Rút Quỹ Dự phòng CLB bù thiếu sân ${monthLabelShort}`;
+      newEntries.push(
+        {
+          entry_id: `FLG_CLOSE_OUT_${targetMonth}`,
+          date: closeDate,
+          month: targetMonth,
+          fund_id: transferAmt > 0 ? 'OPERATING_FUND' : 'RESERVE_FUND',
+          entry_type: 'TRANSFER_OUT',
+          category: 'MONTH_CLOSE_TRANSFER',
+          amount: Math.abs(transferAmt),
+          transfer_group_id: groupId,
+          ref_month: targetMonth,
+          note,
+          created_by: editorEmail,
+          created_at: now,
+          updated_at: now,
+        },
+        {
+          entry_id: `FLG_CLOSE_IN_${targetMonth}`,
+          date: closeDate,
+          month: targetMonth,
+          fund_id: transferAmt > 0 ? 'RESERVE_FUND' : 'OPERATING_FUND',
+          entry_type: 'TRANSFER_IN',
+          category: 'MONTH_CLOSE_TRANSFER',
+          amount: Math.abs(transferAmt),
+          transfer_group_id: groupId,
+          ref_month: targetMonth,
+          note,
+          created_by: editorEmail,
+          created_at: now,
+          updated_at: now,
+        }
+      );
+      upserts.fund_ledger = newEntries.map((e) => ({
+        id: e.entry_id,
+        data: e as unknown as Record<string, unknown>,
+      }));
+    }
+
+    const newIds = new Set(newEntries.map((e) => e.entry_id));
+    const delIds = existingCloseEntries
+      .map((e) => e.entry_id)
+      .filter((id) => !newIds.has(id));
+    if (delIds.length > 0) {
+      deletes.fund_ledger = delIds;
+    }
+
+    nextOperatingFundNet = operatingNetBase - transferAmt;
+  }
+
   if (hasCarryOutOverride) {
     carryOut = Math.round(Number(payload.carryOutOverride));
     parsedDetail = { ...parsedDetail, carryOutOverride: carryOut };
@@ -3133,7 +3575,7 @@ export function planCloseMonth(
       current.bill.billed_total +
       current.bill.guest_income +
       (current.bill.club_fund_shuttle_income || 0) +
-      (current.bill.fund_transactions_net || 0) -
+      nextOperatingFundNet -
       actualCost -
       (current.bill.refund_credits_total || 0) -
       (current.bill.paid_from_fund_contribs_total || 0);
@@ -3144,7 +3586,6 @@ export function planCloseMonth(
     }
   }
 
-  const now = nowIsoVN();
   const nextBillDetailStr = Object.keys(parsedDetail).length > 0 ? JSON.stringify(parsedDetail) : '';
 
   const closedBill: MonthlyBill = stripTransientMonthlyBillFields({
@@ -3160,11 +3601,13 @@ export function planCloseMonth(
     updated_at: now,
   });
 
+  upserts.monthly_bills = [
+    { id: targetMonth, data: closedBill as unknown as Record<string, unknown> },
+  ];
+
   const plan: BatchMutationPlan<MonthlyBillData> = {
-    upserts: {
-      monthly_bills: [{ id: targetMonth, data: closedBill as unknown as Record<string, unknown> }],
-    },
-    deletes: {},
+    upserts,
+    deletes,
     result: current,
   };
   const nextDataset = applyMutationPlanToDataset(dataset, plan);

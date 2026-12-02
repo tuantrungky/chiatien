@@ -26,6 +26,7 @@ export const TABLE_LABELS: Array<{ key: keyof RawClubTables; label: string }> = 
   { key: 'monthly_bills', label: 'Hóa đơn tháng (Monthly_Bills)' },
   { key: 'monthly_dues', label: 'Khoản thu tháng (Monthly_Dues)' },
   { key: 'settlements', label: 'Lịch sử thanh toán (Settlements)' },
+  { key: 'fund_ledger', label: 'Sổ Quỹ CLB (Club_Fund_Ledger)' },
   { key: 'settings', label: 'Cấu hình (Settings)' },
   { key: 'editors', label: 'Quyền Editor (Editors)' },
 ];

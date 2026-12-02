@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
@@ -122,10 +122,18 @@ export function DebtsAndSessionsPage({
   const [sessionSearch, setSessionSearch] = useState<string>('');
   const [sessionPayerId, setSessionPayerId] = useState<string>('');
   const [sessionDateFilter, setSessionDateFilter] = useState<string>('');
+  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+  const [sessionDetailCache, setSessionDetailCache] = useState<Record<string, SessionDetailData>>({});
+  const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
+  const pendingScrollSessionIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const tabParam = searchParams.get('tab');
     const typeParam = searchParams.get('type');
+    const sessionIdParam = searchParams.get('sessionId');
+    const dateParam = searchParams.get('date');
+    const sourceParam = searchParams.get('source');
+
     setSubTab(
       tabParam === 'sessions'
         ? 'SESSIONS'
@@ -133,10 +141,67 @@ export function DebtsAndSessionsPage({
         ? 'RECONCILE'
         : 'DEBTS'
     );
-    if (tabParam === 'sessions' || typeParam !== null) {
-      setSessionFilter(parseSessionFilterParam(typeParam));
+
+    if (tabParam === 'sessions') {
+      if (typeParam !== null) {
+        setSessionFilter(parseSessionFilterParam(typeParam));
+      } else if (sessionIdParam) {
+        setSessionFilter('ALL');
+      }
+      if (sessionIdParam) {
+        setSessionSearch('');
+        setSessionPayerId('');
+        setSessionDateFilter('');
+        setExpandedSessionId(sessionIdParam);
+        pendingScrollSessionIdRef.current = sessionIdParam;
+      }
+    } else if (!tabParam) {
+      if (typeParam !== null) {
+        setSessionFilter(parseSessionFilterParam(typeParam));
+      }
+      if (dateParam || sourceParam) {
+        const validSource =
+          sourceParam === 'FIXED' ||
+          sourceParam === 'ADHOC' ||
+          sourceParam === 'GUEST' ||
+          sourceParam === 'DRINKING'
+            ? sourceParam
+            : 'ALL';
+        setDebtFilters((prev) => ({
+          ...prev,
+          ...(dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam) ? { dateFilter: dateParam } : {}),
+          ...(sourceParam ? { sourceFilter: validSource } : {}),
+        }));
+        setShowAllBadminton(true);
+        setShowAllDrinking(true);
+      }
     }
   }, [searchParams]);
+
+  useEffect(() => {
+    if (subTab !== 'SESSIONS' || !expandedSessionId) return;
+    if (!sessionDetailCache[expandedSessionId]) {
+      setLoadingSessionId(expandedSessionId);
+      void fetchSessionDetail(expandedSessionId)
+        .then((detail) => {
+          setSessionDetailCache((prev) => ({ ...prev, [expandedSessionId]: detail }));
+        })
+        .catch(() => {
+          // Ignore
+        })
+        .finally(() => {
+          setLoadingSessionId((curr) => (curr === expandedSessionId ? null : curr));
+        });
+    }
+    if (pendingScrollSessionIdRef.current === expandedSessionId) {
+      pendingScrollSessionIdRef.current = null;
+      const targetId = `session-card-${expandedSessionId}`;
+      const timer = setTimeout(() => {
+        document.getElementById(targetId)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 100);
+      return () => clearTimeout(timer);
+    }
+  }, [subTab, expandedSessionId, sessionDetailCache]);
 
   const handleSelectSubTab = (nextTab: 'DEBTS' | 'RECONCILE' | 'SESSIONS') => {
     setSubTab(nextTab);
@@ -163,9 +228,6 @@ export function DebtsAndSessionsPage({
     }
     setSearchParams(nextParams, { replace: true });
   };
-  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
-  const [sessionDetailCache, setSessionDetailCache] = useState<Record<string, SessionDetailData>>({});
-  const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [lastMarkedMonthlyDue, setLastMarkedMonthlyDue] = useState<{
@@ -1427,7 +1489,10 @@ export function DebtsAndSessionsPage({
                 return (
                   <div
                     key={s.session_id}
-                    className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden"
+                    id={`session-card-${s.session_id}`}
+                    className={`bg-white rounded-2xl border shadow-xs overflow-hidden ${
+                      isExpanded ? 'border-emerald-300 ring-1 ring-emerald-200' : 'border-slate-200'
+                    }`}
                   >
                     <div className="p-4 space-y-2.5">
                       <div className="flex items-start justify-between gap-2">

@@ -34,6 +34,7 @@ service cloud.firestore {
     match /monthly_bills/{id} { allow read: if true; allow write: if isEditor(); }
     match /monthly_dues/{id} { allow read: if true; allow write: if isEditor(); }
     match /settlements/{id} { allow read: if true; allow write: if isEditor(); }
+    match /fund_ledger/{id} { allow read: if true; allow write: if isEditor(); }
     match /settings/{id} { allow read: if true; allow write: if isEditor(); }
     match /_meta/{id} { allow read: if true; allow write: if isEditor(); }
 

@@ -26,6 +26,7 @@ import type {
   CreateSessionResponse,
   Editor,
   EditorRole,
+  FundLedgerEntry,
   GenerateSchedulePayload,
   GuestStatsData,
   IssueMonthlyBillPayload,
@@ -49,6 +50,7 @@ import type {
   SettingRow,
   SettingsMap,
   Settlement,
+  TransferFundsPayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
@@ -70,6 +72,7 @@ import {
   planCloseMonth,
   planConfirmPayment,
   planCreateSession,
+  planDeleteFundLedgerEntry,
   planDeleteSession,
   planGenerateSchedule,
   planIssueMonthlyBill,
@@ -77,6 +80,7 @@ import {
   planMarkDuePaid,
   planSaveMonthlyContributions,
   planSaveMonthlyFundTransactions,
+  planTransferBetweenFunds,
   planUndoSettlement,
   planUpdateScheduleDay,
   planUpdateSession,
@@ -223,6 +227,7 @@ async function fetchScopedDataset(options: {
     sessionsSnap,
     unreconciledSetSnap,
     recentSetSnap,
+    fundLedgerSnap,
   ] = await Promise.all([
     fetchSettingsDoc(),
     getDocs(collection(db, 'members')),
@@ -238,6 +243,13 @@ async function fetchScopedDataset(options: {
       : getDocs(query(collection(db, 'sessions'), where('date', '>=', sessionCutoff))),
     getDocs(query(collection(db, 'settlements'), where('is_reconciled', '==', false))),
     getDocs(query(collection(db, 'settlements'), orderBy('settled_at', 'desc'), limit(50))),
+    getDocs(collection(db, 'fund_ledger')).catch((err) => {
+      console.warn(
+        '[Firestore] Không đọc được fund_ledger (hãy Publish firebase/firestore.rules mới nhất):',
+        err
+      );
+      return null;
+    }),
   ]);
 
   const attendance = dedupeById(
@@ -280,6 +292,7 @@ async function fetchScopedDataset(options: {
       [...snapToDocs<Settlement>(unreconciledSetSnap), ...snapToDocs<Settlement>(recentSetSnap)],
       (s) => s.settlement_id
     ),
+    fund_ledger: fundLedgerSnap ? snapToDocs<FundLedgerEntry>(fundLedgerSnap) : [],
     session_items: [],
     editors: [],
   };
@@ -558,6 +571,7 @@ export async function exportAllRawTablesFromFirestore(): Promise<RawClubTables> 
     billsSnap,
     duesSnap,
     settlementsSnap,
+    fundLedgerSnap,
     settingsMap,
     editorsSnap,
   ] = await Promise.all([
@@ -570,6 +584,7 @@ export async function exportAllRawTablesFromFirestore(): Promise<RawClubTables> 
     getDocs(collection(db, 'monthly_bills')),
     getDocs(collection(db, 'monthly_dues')),
     getDocs(collection(db, 'settlements')),
+    getDocs(collection(db, 'fund_ledger')).catch(() => null),
     fetchSettingsDoc(),
     getDocs(collection(db, 'editors')),
   ]);
@@ -602,6 +617,7 @@ export async function exportAllRawTablesFromFirestore(): Promise<RawClubTables> 
     monthly_bills: snapToDocs<MonthlyBill>(billsSnap),
     monthly_dues: snapToDocs<MonthlyDue>(duesSnap),
     settlements: snapToDocs<Settlement>(settlementsSnap),
+    fund_ledger: fundLedgerSnap ? snapToDocs<FundLedgerEntry>(fundLedgerSnap) : [],
     settings: settingsMapToRows(settingsMap),
     editors: snapToDocs<Editor>(editorsSnap),
   };
@@ -814,6 +830,18 @@ export async function importAllRawTablesToFirestore(
     ),
     syncCollection('settlements', tables.settlements || [], (r) => str(r.settlement_id)),
     syncCollection(
+      'fund_ledger',
+      tables.fund_ledger || [],
+      (r) => str(r.entry_id),
+      (r) =>
+        ({
+          ...r,
+          entry_id: str(r.entry_id),
+          date: str(r.date),
+          month: str(r.month || str(r.date).slice(0, 7)),
+        }) as unknown as Record<string, unknown>
+    ),
+    syncCollection(
       'editors',
       tables.editors || [],
       (r) => str(r.email).toLowerCase(),
@@ -857,6 +885,7 @@ export async function importAllRawTablesToFirestore(
     monthly_bills: (tables.monthly_bills || []).length,
     monthly_dues: (tables.monthly_dues || []).length,
     settlements: (tables.settlements || []).length,
+    fund_ledger: (tables.fund_ledger || []).length,
     settings: settingsRows.length,
     editors: (tables.editors || []).length,
   };
@@ -1409,9 +1438,61 @@ export const firebaseProvider: DataProvider = {
     return trackWrite('saveMonthlyFundTransactions', async () => {
       try {
         const actor = await assertEditorActor(idToken);
-        const dataset = await fetchScopedDataset({ activeMonth: payload.month });
+        const [dataset, expectedRevision] = await Promise.all([
+          fetchScopedDataset({ activeMonth: payload.month }),
+          readCurrentDataRevision(),
+        ]);
         const plan = planSaveMonthlyFundTransactions(dataset, payload, actor.email);
-        await commitMutationPlan(plan, actor.email);
+        await commitMutationPlanWithRevisionGuard(plan, actor.email, expectedRevision);
+        return plan.result;
+      } catch (err) {
+        mapFirebaseError(err);
+      }
+    });
+  },
+
+  async transferBetweenFunds(
+    idToken: string,
+    payload: TransferFundsPayload
+  ): Promise<MonthlyBillData> {
+    return trackWrite('transferBetweenFunds', async () => {
+      try {
+        const actor = await assertEditorActor(idToken);
+        const targetMonth =
+          payload.month && /^\d{4}-\d{2}$/.test(payload.month.trim())
+            ? payload.month.trim()
+            : String(payload.date || getTodayDateStr()).slice(0, 7);
+        const [dataset, expectedRevision] = await Promise.all([
+          fetchScopedDataset({ activeMonth: targetMonth }),
+          readCurrentDataRevision(),
+        ]);
+        const plan = planTransferBetweenFunds(dataset, payload, actor.email);
+        await commitMutationPlanWithRevisionGuard(plan, actor.email, expectedRevision);
+        return plan.result;
+      } catch (err) {
+        mapFirebaseError(err);
+      }
+    });
+  },
+
+  async deleteFundLedgerEntry(
+    idToken: string,
+    entryId: string,
+    month?: string
+  ): Promise<MonthlyBillData> {
+    return trackWrite('deleteFundLedgerEntry', async () => {
+      try {
+        const actor = await assertEditorActor(idToken);
+        const targetMonth =
+          month && /^\d{4}-\d{2}$/.test(month.trim())
+            ? month.trim()
+            : getTodayDateStr().slice(0, 7);
+        const [dataset, expectedRevision] = await Promise.all([
+          fetchScopedDataset({ activeMonth: targetMonth }),
+          readCurrentDataRevision(),
+        ]);
+        const plan = planDeleteFundLedgerEntry(dataset, entryId, targetMonth);
+        await commitMutationPlanWithRevisionGuard(plan, actor.email, expectedRevision);
         return plan.result;
       } catch (err) {
         mapFirebaseError(err);

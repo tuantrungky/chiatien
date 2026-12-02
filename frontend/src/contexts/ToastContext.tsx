@@ -3,16 +3,27 @@ import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
 type ToastVariant = 'success' | 'error' | 'info';
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface ToastOptions {
+  action?: ToastAction;
+  durationMs?: number;
+}
+
 interface ToastItem {
   id: number;
   message: string;
   variant: ToastVariant;
+  action?: ToastAction;
 }
 
 interface ToastContextValue {
-  success: (message: string) => void;
-  error: (message: string) => void;
-  info: (message: string) => void;
+  success: (message: string, options?: ToastOptions) => void;
+  error: (message: string, options?: ToastOptions) => void;
+  info: (message: string, options?: ToastOptions) => void;
 }
 
 const ToastContext = createContext<ToastContextValue | null>(null);
@@ -25,19 +36,20 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const push = useCallback(
-    (message: string, variant: ToastVariant) => {
+    (message: string, variant: ToastVariant, options?: ToastOptions) => {
       const id = Date.now() + Math.floor(Math.random() * 1000);
-      setToasts((prev) => [...prev.slice(-2), { id, message, variant }]);
-      setTimeout(() => dismiss(id), 3500);
+      const duration = options?.durationMs ?? (options?.action ? 5500 : 3500);
+      setToasts((prev) => [...prev.slice(-2), { id, message, variant, action: options?.action }]);
+      setTimeout(() => dismiss(id), duration);
     },
     [dismiss]
   );
 
   const api = useMemo<ToastContextValue>(
     () => ({
-      success: (msg) => push(msg, 'success'),
-      error: (msg) => push(msg, 'error'),
-      info: (msg) => push(msg, 'info'),
+      success: (msg, opts) => push(msg, 'success', opts),
+      error: (msg, opts) => push(msg, 'error', opts),
+      info: (msg, opts) => push(msg, 'info', opts),
     }),
     [push]
   );
@@ -53,7 +65,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {toasts.map((t) => (
           <div
             key={t.id}
-            className={`pointer-events-auto rounded-2xl px-3.5 py-3 shadow-lg border flex items-start gap-2.5 text-xs sm:text-sm font-medium transition-all ${
+            className={`pointer-events-auto rounded-2xl px-3.5 py-3 shadow-lg border flex items-center gap-2.5 text-xs sm:text-sm font-medium transition-all ${
               t.variant === 'success'
                 ? 'bg-emerald-900 text-white border-emerald-700'
                 : t.variant === 'error'
@@ -62,13 +74,26 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             }`}
           >
             {t.variant === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
             ) : t.variant === 'error' ? (
-              <AlertCircle className="w-4 h-4 text-rose-300 shrink-0 mt-0.5" />
+              <AlertCircle className="w-4 h-4 text-rose-300 shrink-0" />
             ) : (
-              <Info className="w-4 h-4 text-blue-300 shrink-0 mt-0.5" />
+              <Info className="w-4 h-4 text-blue-300 shrink-0" />
             )}
             <span className="flex-1 leading-snug">{t.message}</span>
+            {t.action && (
+              <button
+                type="button"
+                onClick={() => {
+                  const act = t.action;
+                  dismiss(t.id);
+                  act?.onClick();
+                }}
+                className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold shrink-0 cursor-pointer transition"
+              >
+                {t.action.label}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => dismiss(t.id)}

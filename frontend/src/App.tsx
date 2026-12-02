@@ -64,6 +64,7 @@ export default function App() {
   const [createInitialType, setCreateInitialType] = useState<SessionType>('BADMINTON');
   const [createInitialDate, setCreateInitialDate] = useState<string | undefined>(undefined);
   const [createInitialAdhoc, setCreateInitialAdhoc] = useState<boolean>(false);
+  const [createReturnPath, setCreateReturnPath] = useState<string>('/');
 
   const {
     loading,
@@ -113,8 +114,28 @@ export default function App() {
     navigate(TAB_PATHS[tab]);
   };
 
+  const captureReturnPath = () => {
+    if (!location.pathname.startsWith('/create')) {
+      setCreateReturnPath(`${location.pathname}${location.search}` || '/');
+    }
+  };
+
+  const buildSessionDebtsUrl = (session: Session): string => {
+    const source =
+      session.type === 'DRINKING'
+        ? 'DRINKING'
+        : session.billing_mode === 'AD_HOC'
+        ? 'ADHOC'
+        : 'GUEST';
+    return `/debts?date=${encodeURIComponent(session.date)}&source=${source}`;
+  };
+
+  const buildSessionDetailUrl = (session: Session): string =>
+    `/debts?tab=sessions&sessionId=${encodeURIComponent(session.session_id)}`;
+
   const handleEditSession = (session: Session) => {
     if (!isEditor) return;
+    captureReturnPath();
     setPrefillPlan(null);
     setEditingSession(session);
     navigate('/create');
@@ -122,6 +143,7 @@ export default function App() {
 
   const handleCheckInPlan = (plan: ScheduleDay) => {
     if (!isEditor) return;
+    captureReturnPath();
     setEditingSession(null);
     setPrefillPlan(plan);
     setCreateInitialType('BADMINTON');
@@ -135,6 +157,7 @@ export default function App() {
     options?: { date?: string; isAdhoc?: boolean }
   ) => {
     if (!isEditor) return;
+    captureReturnPath();
     setEditingSession(null);
     setPrefillPlan(null);
     setCreateInitialType(type);
@@ -208,6 +231,10 @@ export default function App() {
                   onGoToMonthly={() => navigate('/monthly')}
                   onCheckInPlan={handleCheckInPlan}
                   onCreateSession={handleCreateNewSession}
+                  onEditSession={handleEditSession}
+                  onRefreshAll={refreshAll}
+                  onGoToSessionDebts={(session) => navigate(buildSessionDebtsUrl(session))}
+                  onGoToSessionDetail={(session) => navigate(buildSessionDetailUrl(session))}
                 />
               }
             />
@@ -289,19 +316,39 @@ export default function App() {
                     initialDate={createInitialDate}
                     initialAdhoc={createInitialAdhoc}
                     onCancelEdit={() => {
-                      const cameFromPlan = Boolean(prefillPlan);
+                      const target = createReturnPath && !createReturnPath.startsWith('/create') ? createReturnPath : '/';
                       setEditingSession(null);
                       setPrefillPlan(null);
                       setCreateInitialAdhoc(false);
-                      navigate(cameFromPlan ? '/calendar' : '/debts');
+                      navigate(target);
                     }}
-                    onSaved={async () => {
+                    onSaved={async (saved) => {
                       await refreshAll();
-                      const cameFromPlan = Boolean(prefillPlan);
+                      const target = createReturnPath && !createReturnPath.startsWith('/create') ? createReturnPath : '/';
                       setEditingSession(null);
                       setPrefillPlan(null);
                       setCreateInitialAdhoc(false);
-                      navigate(cameFromPlan ? '/calendar' : '/debts');
+                      navigate(target);
+                      if (!saved.isEdit && saved.hasUnpaidDebts) {
+                        toast.success(`Đã lưu buổi "${saved.session.title}"`, {
+                          action: {
+                            label: 'Xem công nợ →',
+                            onClick: () => navigate(buildSessionDebtsUrl(saved.session)),
+                          },
+                        });
+                      } else {
+                        toast.success(
+                          saved.isEdit
+                            ? `Đã cập nhật "${saved.session.title}"`
+                            : `Đã lưu buổi "${saved.session.title}"`,
+                          {
+                            action: {
+                              label: 'Xem chi tiết →',
+                              onClick: () => navigate(buildSessionDetailUrl(saved.session)),
+                            },
+                          }
+                        );
+                      }
                     }}
                   />
                 ) : (

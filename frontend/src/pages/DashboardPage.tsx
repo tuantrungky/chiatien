@@ -7,6 +7,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Edit3,
+  ExternalLink,
   HelpCircle,
   PieChart as PieChartIcon,
   Plus,
@@ -29,24 +31,26 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { DebtFilterBar } from '../components/DebtFilterBar';
 import { MyDebtFilterBar } from '../components/MyDebtFilterBar';
 import { OverdueBadge } from '../components/OverdueBadge';
 import { PeriodFilterBar } from '../components/PeriodFilterBar';
+import { SessionDetailPanel } from '../components/SessionDetailPanel';
 import type { VietQRModalData } from '../components/VietQRModal';
 import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../contexts/ToastContext';
+import { confirmPayment, fetchSessionDetail } from '../services/api';
 import type {
-  BadmintonAdhocDueItem,
-  BadmintonGuestDueItem,
-  BadmintonMonthlyDueItem,
+  Attendance,
   BootstrapData,
   DashboardData,
+  Member,
   MonthlyBillData,
   PeriodType,
   ScheduleData,
   ScheduleDay,
   SeparatedDebtsData,
   Session,
+  SessionDetailData,
   SessionType,
   SimplifiedDebtResult,
 } from '../types';
@@ -57,14 +61,7 @@ import {
   getNowVN,
   getWeekdayIndex,
 } from '../utils/dateFilters';
-import {
-  DEFAULT_DEBT_FILTER,
-  countActiveDebtFilters,
-  extractCollectorOptions,
-  extractDateOptions,
-  filterDebts,
-  type DebtFilterState,
-} from '../utils/debtFilters';
+import { DEFAULT_DEBT_FILTER, filterDebts } from '../utils/debtFilters';
 import { getOverdueInfo } from '../utils/overdue';
 import { getEffectiveScheduleStatus } from '../utils/schedule';
 import { formatVND } from '../utils/vietqr';
@@ -88,6 +85,10 @@ interface DashboardPageProps {
   onGoToMonthly: () => void;
   onCheckInPlan: (plan: ScheduleDay) => void;
   onCreateSession: (type: SessionType, options?: { date?: string; isAdhoc?: boolean }) => void;
+  onEditSession?: (session: Session) => void;
+  onRefreshAll?: () => Promise<boolean>;
+  onGoToSessionDebts?: (session: Session) => void;
+  onGoToSessionDetail?: (session: Session) => void;
 }
 
 const WEEKDAY_VN = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
@@ -116,56 +117,73 @@ export function DashboardPage({
   onGoToMonthly,
   onCheckInPlan,
   onCreateSession,
+  onEditSession,
+  onRefreshAll,
+  onGoToSessionDebts,
+  onGoToSessionDetail,
 }: DashboardPageProps) {
-  const { isEditor, myMemberId, setMyMemberId } = useAuth();
-  const [chartMode, setChartMode] = useState<'BAR' | 'PIE'>('BAR');
+  const { isEditor, idToken, myMemberId, setMyMemberId, handleApiError } = useAuth();
+  const toast = useToast();
+
   const [showFormula, setShowFormula] = useState<boolean>(false);
   const [debtViewMode, setDebtViewMode] = useState<'ALL' | 'MINE'>('ALL');
-  const [debtFilters, setDebtFilters] = useState<DebtFilterState>(DEFAULT_DEBT_FILTER);
-  const [showAllBadminton, setShowAllBadminton] = useState<boolean>(false);
-  const [showAllDrinking, setShowAllDrinking] = useState<boolean>(false);
+  const [debtTab, setDebtTab] = useState<'AUTO' | 'BADMINTON' | 'DRINKING'>('AUTO');
+  const [showAllDebts, setShowAllDebts] = useState<boolean>(false);
+
+  const [showDetailedChart, setShowDetailedChart] = useState<boolean>(false);
+  const [chartMode, setChartMode] = useState<'BAR' | 'PIE'>('BAR');
+
+  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+  const [sessionDetailCache, setSessionDetailCache] = useState<Record<string, SessionDetailData>>({});
+  const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+
+  const members = useMemo(() => bootstrap?.members || [], [bootstrap?.members]);
+  const membersMap = useMemo(() => {
+    const map = new Map<string, Member>();
+    for (const m of members) map.set(m.member_id, m);
+    return map;
+  }, [members]);
 
   const treasurer = useMemo(
-    () =>
-      bootstrap?.members.find(
-        (m) => m.member_id === bootstrap.settings.treasurer_member_id
-      ),
-    [bootstrap]
+    () => members.find((m) => m.member_id === bootstrap?.settings.treasurer_member_id),
+    [members, bootstrap?.settings.treasurer_member_id]
   );
 
-  const collectorOptions = useMemo(
-    () => extractCollectorOptions(debts, simplifiedDrinkingDebts, treasurer),
-    [debts, simplifiedDrinkingDebts, treasurer]
-  );
-  const dateOptions = useMemo(
-    () => extractDateOptions(debts, simplifiedDrinkingDebts),
-    [debts, simplifiedDrinkingDebts]
-  );
   const filteredDebts = useMemo(
     () =>
       filterDebts({
         debts,
         simplifiedDrinkingDebts,
-        members: bootstrap?.members || [],
+        members,
         treasurer,
         onlyMine: debtViewMode === 'MINE',
         myMemberId,
-        filters: debtFilters,
+        filters: DEFAULT_DEBT_FILTER,
       }),
-    [debts, simplifiedDrinkingDebts, bootstrap?.members, treasurer, debtViewMode, myMemberId, debtFilters]
+    [debts, simplifiedDrinkingDebts, members, treasurer, debtViewMode, myMemberId]
   );
-  const activeFilterCount = countActiveDebtFilters(debtFilters);
 
-  const handleChangeDebtFilters = (next: DebtFilterState) => {
-    setDebtFilters(next);
-    setShowAllBadminton(false);
-    setShowAllDrinking(false);
-  };
+  const badmintonDebtRows = useMemo(() => {
+    return [
+      ...filteredDebts.monthlyDues.map((item) => ({ kind: 'MONTHLY' as const, item })),
+      ...filteredDebts.adhocDues.map((item) => ({ kind: 'ADHOC' as const, item })),
+      ...filteredDebts.guestDues.map((item) => ({ kind: 'GUEST' as const, item })),
+    ];
+  }, [filteredDebts]);
+
+  const drinkingDebtRows = filteredDebts.drinkingTransfers;
+
+  const activeDebtTab: 'BADMINTON' | 'DRINKING' =
+    debtTab === 'AUTO'
+      ? badmintonDebtRows.length > 0 || drinkingDebtRows.length === 0
+        ? 'BADMINTON'
+        : 'DRINKING'
+      : debtTab;
 
   const handleChangeDebtViewMode = (mode: 'ALL' | 'MINE') => {
     setDebtViewMode(mode);
-    setShowAllBadminton(false);
-    setShowAllDrinking(false);
+    setShowAllDebts(false);
   };
 
   const periodSessions = useMemo(
@@ -228,10 +246,15 @@ export function DashboardPage({
     [drinkingPeriodSessions]
   );
 
+  const totalCostInPeriod = badmintonDisplayCost + drinkingCostInPeriod;
+  const badmintonSharePct =
+    totalCostInPeriod > 0 ? Math.round((badmintonDisplayCost / totalCostInPeriod) * 100) : 0;
+  const drinkingSharePct = totalCostInPeriod > 0 ? 100 - badmintonSharePct : 0;
+
   const badmintonUnpaid = debts?.badminton.totalOutstanding ?? 0;
   const drinkingUnpaid = simplifiedDrinkingDebts.totalOutstanding;
 
-  // Thông tin Bù trừ Cầu lông tháng hiện hành
+  // Thông tin Bù trừ Cầu lông & Quỹ Dự phòng tháng hiện hành
   const bill = monthlyBill?.bill;
   const dues = monthlyBill?.dues || [];
   const currentMonth = monthlyBill?.month || dashboard?.currentMonth || refDate.slice(0, 7);
@@ -243,6 +266,8 @@ export function DashboardPage({
   const guestIncome = bill?.guest_income ?? dashboard?.badminton.guestIncomeInMonth ?? 0;
   const actualCost = bill?.actual_cost ?? dashboard?.badminton.actualCost ?? 0;
   const projectedCarryOut = bill?.carry_out ?? dashboard?.badminton.projectedCarryOut ?? 0;
+  const reserveBalance =
+    monthlyBill?.fundSummary?.reserveBalance ?? dashboard?.badminton.reserveBalance ?? 0;
   const perMember = bill?.per_member ?? dashboard?.badminton.perMember ?? 0;
   const paidMembersCount =
     dues.length > 0
@@ -253,7 +278,7 @@ export function DashboardPage({
   const paidProgressPct =
     totalMembersCount > 0 ? Math.round((paidMembersCount / totalMembersCount) * 100) : 0;
 
-  // 3 ngày đánh cầu sắp tới từ hôm nay (theo giờ VN Asia/Ho_Chi_Minh)
+  // Tối đa 2 buổi đánh cầu sắp tới cho gọn
   const nowVN = getNowVN();
   const todayStr = nowVN.date;
   const upcomingPlans = useMemo(() => {
@@ -268,7 +293,7 @@ export function DashboardPage({
         return eff === 'UPCOMING' || eff === 'ONGOING';
       })
       .sort((a, b) => a.date.localeCompare(b.date))
-      .slice(0, 3);
+      .slice(0, 2);
   }, [schedule, sessions, nowVN]);
 
   const barChartData = useMemo(() => {
@@ -312,53 +337,133 @@ export function DashboardPage({
     [dashboard, sessions]
   );
 
+  const unpaidCountBySession = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const g of debts?.badminton.guestDues || []) {
+      map.set(g.session_id, (map.get(g.session_id) || 0) + 1);
+    }
+    for (const a of debts?.badminton.adhocDues || []) {
+      map.set(a.session_id, (map.get(a.session_id) || 0) + 1);
+    }
+    for (const att of debts?.drinking.unpaidAttendances || []) {
+      if ((att.net_amount || 0) > 0) {
+        map.set(att.session_id, (map.get(att.session_id) || 0) + 1);
+      }
+    }
+    return map;
+  }, [debts]);
+
+  const handleToggleRecentDetail = async (sessionId: string, forceReload = false) => {
+    if (!forceReload && expandedSessionId === sessionId) {
+      setExpandedSessionId(null);
+      return;
+    }
+    setExpandedSessionId(sessionId);
+    if (forceReload || !sessionDetailCache[sessionId]) {
+      setLoadingSessionId(sessionId);
+      try {
+        const detail = await fetchSessionDetail(sessionId);
+        setSessionDetailCache((prev) => ({ ...prev, [sessionId]: detail }));
+      } catch {
+        // Ignore fetch failure
+      } finally {
+        setLoadingSessionId((curr) => (curr === sessionId ? null : curr));
+      }
+    }
+  };
+
+  const handleInlineMarkBadmintonPaid = async (att: Attendance, creditorId: string) => {
+    if (!isEditor || !idToken || busyKey) return;
+    setBusyKey(att.attendance_id);
+    try {
+      await confirmPayment(idToken, {
+        category: 'BADMINTON',
+        mode: 'ITEMS',
+        fromMemberId: att.member_id,
+        toMemberId: creditorId || debts?.treasurerMemberId || treasurer?.member_id || '',
+        attendanceIds: [att.attendance_id],
+        amount: att.fee_amount,
+        method: 'CASH',
+      });
+      await handleToggleRecentDetail(att.session_id, true);
+      if (onRefreshAll) await onRefreshAll();
+      toast.success(`Đã thu ${formatVND(att.fee_amount)} của ${att.member_name || att.member_id}.`);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleInlineMarkDrinkingPaid = async (att: Attendance, receiverId: string) => {
+    if (!isEditor || !idToken || busyKey) return;
+    setBusyKey(att.attendance_id);
+    try {
+      await confirmPayment(idToken, {
+        category: 'DRINKING',
+        mode: 'ITEMS',
+        fromMemberId: att.member_id,
+        toMemberId: receiverId,
+        attendanceIds: [att.attendance_id],
+        amount: Math.abs(att.net_amount || att.fee_amount),
+        method: 'CASH',
+      });
+      await handleToggleRecentDetail(att.session_id, true);
+      if (onRefreshAll) await onRefreshAll();
+      toast.success(`Đã gạch nợ nhậu cho ${att.member_name || att.member_id}.`);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const formatCompactAxis = (v: number) => {
     if (v >= 1000000) return `${(v / 1000000).toFixed(1)}tr`;
     if (v >= 1000) return `${Math.round(v / 1000)}k`;
     return String(v);
   };
 
+  const DEBT_LIMIT = 4;
+
   return (
-    <div className="space-y-4">
-      {/* Thanh Thao tác nhanh cho Editor */}
+    <div className="space-y-3.5">
+      {/* Thanh Thao tác nhanh gọn cho Editor */}
       {isEditor && (
-        <section className="bg-white rounded-2xl border border-emerald-200/80 p-3 shadow-xs space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-bold text-slate-700">Thao tác nhanh của Editor</span>
-            <div className="flex items-center gap-2 text-[11px] font-semibold">
-              <button
-                type="button"
-                onClick={onGoToCalendar}
-                className="text-sky-700 hover:underline cursor-pointer"
-              >
-                Lịch tháng
-              </button>
-              <span className="text-slate-300">•</span>
-              <button
-                type="button"
-                onClick={onGoToMonthly}
-                className="text-emerald-700 hover:underline cursor-pointer"
-              >
-                Chia tiền tháng
-              </button>
-            </div>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
+        <section className="bg-white rounded-2xl border border-emerald-200/80 p-2.5 shadow-xs flex items-center gap-2 flex-wrap">
+          <div className="grid grid-cols-2 gap-2 flex-1 min-w-[220px]">
             <button
               type="button"
               onClick={() => onCreateSession('BADMINTON')}
-              className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold shadow-xs active:scale-[0.99] transition cursor-pointer"
+              className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold shadow-xs active:scale-[0.99] transition cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0" />
-              <span>Thêm buổi Cầu lông</span>
+              <span>Cầu lông</span>
             </button>
             <button
               type="button"
               onClick={() => onCreateSession('DRINKING')}
-              className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold shadow-xs active:scale-[0.99] transition cursor-pointer"
+              className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold shadow-xs active:scale-[0.99] transition cursor-pointer"
             >
               <Plus className="w-4 h-4 shrink-0" />
-              <span>Thêm buổi Ăn nhậu</span>
+              <span>Ăn nhậu</span>
+            </button>
+          </div>
+          <div className="flex items-center gap-2 text-[11px] font-semibold px-1">
+            <button
+              type="button"
+              onClick={onGoToCalendar}
+              className="text-sky-700 hover:underline cursor-pointer"
+            >
+              Lịch
+            </button>
+            <span className="text-slate-300">•</span>
+            <button
+              type="button"
+              onClick={onGoToMonthly}
+              className="text-emerald-700 hover:underline cursor-pointer"
+            >
+              Chia tháng
             </button>
           </div>
         </section>
@@ -372,14 +477,14 @@ export function DashboardPage({
       />
 
       {/* 4 Thẻ chỉ số nhanh (KPI) */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
         <button
           type="button"
           onClick={() => (onGoToSessions ? onGoToSessions('BADMINTON') : onGoToDebts())}
           className="text-left bg-gradient-to-br from-[#113b66] via-[#1b568f] to-[#0d7c66] text-white rounded-2xl p-3.5 shadow-sm cursor-pointer transition hover:shadow-md active:scale-[0.98]"
         >
-          <div className="flex items-center justify-between text-sky-100 text-xs font-medium mb-1.5">
-            <span>Chi Cầu lông (kỳ)</span>
+          <div className="flex items-center justify-between text-sky-100 text-xs font-medium mb-1">
+            <span>Chi Cầu lông</span>
             <Trophy className="w-4 h-4 text-amber-300 shrink-0" />
           </div>
           <p className="text-lg sm:text-xl font-extrabold tracking-tight">
@@ -388,7 +493,6 @@ export function DashboardPage({
           <p className="text-[11px] text-sky-100/90 mt-1 flex items-center justify-between gap-1">
             <span className="truncate">
               {fixedCountInPeriod} cố định • {adhocCountInPeriod} phát sinh
-              {monthlyBillCostInPeriod > 0 ? ` • +sân tháng ${formatVND(monthlyBillCostInPeriod)}` : ''}
             </span>
             <span aria-hidden="true">→</span>
           </p>
@@ -399,8 +503,8 @@ export function DashboardPage({
           onClick={() => (onGoToSessions ? onGoToSessions('DRINKING') : onGoToDebts())}
           className="text-left bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs cursor-pointer transition hover:shadow-md active:scale-[0.98]"
         >
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1.5">
-            <span>Chi Ăn nhậu (kỳ)</span>
+          <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1">
+            <span>Chi Ăn nhậu</span>
             <Utensils className="w-4 h-4 text-orange-500 shrink-0" />
           </div>
           <p className="text-lg sm:text-xl font-extrabold text-slate-900">
@@ -425,8 +529,8 @@ export function DashboardPage({
           className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs flex flex-col justify-between cursor-pointer transition hover:shadow-md active:scale-[0.98]"
         >
           <div>
-            <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1.5 gap-1">
-              <span className="truncate">Bù trừ Cầu T.{monthLabel}</span>
+            <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1 gap-1">
+              <span className="truncate">Quỹ CLB T.{monthLabel}</span>
               <button
                 type="button"
                 onClick={(e) => {
@@ -442,41 +546,34 @@ export function DashboardPage({
             </div>
 
             {!monthlyBillIssued ? (
-              <>
-                <p className="text-base sm:text-lg font-extrabold text-amber-700">
-                  Chưa chia tháng
-                </p>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onGoToMonthly();
-                  }}
-                  className="text-[11px] text-emerald-700 font-semibold hover:underline mt-1 text-left cursor-pointer"
-                >
-                  Vào Tháng cầu để chia →
-                </button>
-              </>
+              <p className="text-base sm:text-lg font-extrabold text-amber-700">Chưa chia tháng</p>
             ) : (
-              <>
-                <p
-                  className={`text-lg sm:text-xl font-extrabold ${
-                    projectedCarryOut >= 0 ? 'text-blue-700' : 'text-rose-600'
-                  }`}
-                >
-                  {projectedCarryOut >= 0 ? 'Dư +' : 'Thiếu '}
-                  {formatVND(projectedCarryOut)}
-                </p>
-                <p className="text-[11px] text-slate-500 mt-1 flex items-center justify-between gap-1">
-                  <span>
-                    {projectedCarryOut >= 0
-                      ? 'Tháng sau mỗi người đóng ít đi'
-                      : 'Tháng sau chia bù phần thiếu'}
-                  </span>
-                  <span className="text-slate-400 shrink-0" aria-hidden="true">→</span>
-                </p>
-              </>
+              <p
+                className={`text-lg sm:text-xl font-extrabold ${
+                  projectedCarryOut >= 0 ? 'text-blue-700' : 'text-rose-600'
+                }`}
+              >
+                {projectedCarryOut >= 0 ? 'Sân +' : 'Sân '}
+                {formatVND(projectedCarryOut)}
+              </p>
             )}
+
+            <div className="mt-1 flex items-center justify-between gap-1 text-[11px]">
+              {reserveBalance !== 0 ? (
+                <span className="font-bold text-violet-700 truncate">
+                  Dự phòng: {formatVND(reserveBalance)}
+                </span>
+              ) : (
+                <span className="text-slate-500 truncate">
+                  {monthlyBillIssued
+                    ? projectedCarryOut >= 0
+                      ? 'Trừ vào sân T.sau'
+                      : 'Chia bù T.sau'
+                    : 'Vào Tháng cầu để chia'}
+                </span>
+              )}
+              <span className="text-slate-400 shrink-0" aria-hidden="true">→</span>
+            </div>
           </div>
         </div>
 
@@ -485,7 +582,7 @@ export function DashboardPage({
           onClick={onGoToDebts}
           className="text-left bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs cursor-pointer transition hover:shadow-md active:scale-[0.98]"
         >
-          <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1.5">
+          <div className="flex items-center justify-between text-slate-500 text-xs font-medium mb-1">
             <span>Nợ chưa thu</span>
             <AlertCircle className="w-4 h-4 text-rose-500 shrink-0" />
           </div>
@@ -507,7 +604,7 @@ export function DashboardPage({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-bold text-blue-950">
               <Sparkles className="w-4 h-4 text-blue-600" />
-              <span>Cách tính tiền Cầu lông chuyển sang tháng sau (Tháng {monthLabel})</span>
+              <span>Cách tính Quỹ Sân chuyển tháng sau (Tháng {monthLabel})</span>
             </div>
             <button
               type="button"
@@ -545,25 +642,14 @@ export function DashboardPage({
           </div>
 
           <p className="text-[11px] text-slate-600 leading-relaxed">
-            <strong>Ý nghĩa:</strong> Nếu kết quả <strong>Dư (+)</strong> (nhờ thu thêm vãng lai hoặc
-            đánh ít hơn dự toán), tháng sau mỗi thành viên chính sẽ đóng ít đi phần dư này. Nếu{' '}
-            <strong>Thiếu (−)</strong>, tháng sau sẽ cộng bù vào dự toán để chia đều.{' '}
-            {(bill?.refund_credits_total ?? 0) > 0 && (
-              <>
-                <em>
-                  (Đã trừ thêm {formatVND(bill?.refund_credits_total ?? 0)} hoàn góp cầu cho người không đánh MAIN.)
-                </em>{' '}
-              </>
-            )}
-            <em>(Các buổi cầu phát sinh đã chia riêng từng buổi nên không tính vào đây.)</em>
+            <strong>Ý nghĩa:</strong> Quỹ Dự phòng CLB ({formatVND(reserveBalance)}) tích lũy riêng, không tự trừ vào tiền sân. Chỉ số dư Quỹ Sân sau khi kết chuyển mới cộng/trừ vào hóa đơn sân tháng kế tiếp.
           </p>
         </section>
       )}
 
       {/* Khối Tiến độ Tháng Cầu & Lịch đánh sắp tới */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Card 1: Tiến độ đóng tiền Cầu tháng */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
@@ -591,7 +677,7 @@ export function DashboardPage({
 
           {!monthlyBillIssued ? (
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs text-slate-600 flex items-center justify-between gap-2">
-              <span>Chưa chia tiền sân cố định cho thành viên MAIN trong tháng {monthLabel}.</span>
+              <span>Chưa chia tiền sân cố định tháng {monthLabel}.</span>
               {isEditor && (
                 <button
                   type="button"
@@ -603,29 +689,24 @@ export function DashboardPage({
               )}
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-slate-700">
-                  Đã đóng: {paidMembersCount}/{totalMembersCount} thành viên MAIN
+                  Đã đóng: {paidMembersCount}/{totalMembersCount} MAIN
                 </span>
                 <span className="font-bold text-emerald-700">{paidProgressPct}%</span>
               </div>
-              <div className="h-2.5 rounded-full bg-slate-100 overflow-hidden">
+              <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
                 <div
                   className="h-full bg-emerald-600 rounded-full transition-all"
                   style={{ width: `${paidProgressPct}%` }}
                 />
               </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-500">
-                <span>Đã chia thu: {formatVND(billedTotal)}</span>
-                <span>Chi cố định T.{currentMonth.slice(5, 7)}: {formatVND(actualCost)}</span>
-              </div>
             </div>
           )}
         </div>
 
-        {/* Card 2: Lịch đánh cầu sắp tới */}
-        <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
+        <div className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <div className="w-8 h-8 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center shrink-0">
@@ -633,7 +714,7 @@ export function DashboardPage({
               </div>
               <div>
                 <h2 className="text-sm font-bold text-slate-900">Lịch đánh cầu sắp tới</h2>
-                <p className="text-[11px] text-slate-500">Các buổi cố định tiếp theo từ hôm nay</p>
+                <p className="text-[11px] text-slate-500">Các buổi cố định tiếp theo</p>
               </div>
             </div>
             <button
@@ -647,7 +728,7 @@ export function DashboardPage({
 
           {upcomingPlans.length === 0 ? (
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs text-slate-500 flex items-center justify-between gap-2">
-              <span>Chưa có lịch đánh cầu cố định nào sắp tới trong tháng {monthLabel}.</span>
+              <span>Chưa có lịch cố định sắp tới trong tháng {monthLabel}.</span>
               {isEditor && (
                 <button
                   type="button"
@@ -659,7 +740,7 @@ export function DashboardPage({
               )}
             </div>
           ) : (
-            <div className="space-y-2">
+            <div className="space-y-1.5">
               {upcomingPlans.map((plan) => {
                 const plannedCount = plan.planned_member_ids
                   ? plan.planned_member_ids.split(',').filter((x) => x.trim()).length
@@ -715,7 +796,7 @@ export function DashboardPage({
 
       {/* Bộ lọc Thành viên ("Tôi là ai?") & Xem cả CLB */}
       <MyDebtFilterBar
-        members={bootstrap?.members || []}
+        members={members}
         myMemberId={myMemberId}
         onSelectMemberId={setMyMemberId}
         viewMode={debtViewMode}
@@ -724,78 +805,60 @@ export function DashboardPage({
         simplifiedDrinkingDebts={simplifiedDrinkingDebts}
       />
 
-      {/* Bộ lọc chi tiết danh sách công nợ */}
-      <DebtFilterBar
-        filters={debtFilters}
-        onChange={handleChangeDebtFilters}
-        collectorOptions={collectorOptions}
-        dateOptions={dateOptions}
-        categoryCounts={filteredDebts.categoryCounts}
-        totalFilteredCount={filteredDebts.totalFilteredCount}
-        totalUnfilteredCount={filteredDebts.totalUnfilteredCount}
-      />
-
-      {/* Khối 1: Nợ Cầu lông (Tháng + Phát sinh + Vãng lai) */}
-      {filteredDebts.showBadmintonSection && (
-        <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-sm font-bold text-slate-900">
-                  Cầu lông cần chuyển khoản
-                </h2>
-                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
-                  {filteredDebts.monthlyDues.length +
-                    filteredDebts.adhocDues.length +
-                    filteredDebts.guestDues.length}{' '}
-                  khoản • {formatVND(filteredDebts.filteredBadmintonTotal)}
-                </span>
-              </div>
-              <p className="text-xs text-slate-500">
-                Tiền tháng MAIN, cầu phát sinh &amp; phí vãng lai (tách riêng Ăn nhậu)
-              </p>
-            </div>
+      {/* Khối Công nợ gọn: 1 card thống nhất có pill chuyển Cầu lông / Ăn nhậu */}
+      <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
             <button
               type="button"
-              onClick={onGoToDebts}
-              className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 cursor-pointer shrink-0"
+              onClick={() => {
+                setDebtTab('BADMINTON');
+                setShowAllDebts(false);
+              }}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                activeDebtTab === 'BADMINTON'
+                  ? 'bg-white text-emerald-700 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
-              Xem chi tiết →
+              Cầu lông ({badmintonDebtRows.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDebtTab('DRINKING');
+                setShowAllDebts(false);
+              }}
+              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer ${
+                activeDebtTab === 'DRINKING'
+                  ? 'bg-white text-orange-600 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Ăn nhậu ({drinkingDebtRows.length})
             </button>
           </div>
+          <button
+            type="button"
+            onClick={onGoToDebts}
+            className="text-xs font-semibold text-[#1d5fa7] hover:underline cursor-pointer shrink-0"
+          >
+            Xem tất cả &amp; lọc chi tiết →
+          </button>
+        </div>
 
-          {(() => {
-            type BadmintonDebtRow =
-              | { kind: 'MONTHLY'; item: BadmintonMonthlyDueItem }
-              | { kind: 'ADHOC'; item: BadmintonAdhocDueItem }
-              | { kind: 'GUEST'; item: BadmintonGuestDueItem };
-
-            const allRows: BadmintonDebtRow[] = [
-              ...filteredDebts.monthlyDues.map((item) => ({ kind: 'MONTHLY' as const, item })),
-              ...filteredDebts.adhocDues.map((item) => ({ kind: 'ADHOC' as const, item })),
-              ...filteredDebts.guestDues.map((item) => ({ kind: 'GUEST' as const, item })),
-            ];
-
-            if (allRows.length === 0) {
-              return (
-                <div className="p-5 text-center text-xs sm:text-sm text-slate-500">
-                  {activeFilterCount > 0
-                    ? 'Không có khoản nợ Cầu lông nào khớp bộ lọc.'
-                    : debtViewMode === 'MINE' && myMemberId
-                    ? 'Bạn không có khoản nợ Cầu lông nào cần chuyển!'
-                    : 'Mọi thành viên & vãng lai đã đóng đủ tiền Cầu lông!'}
-                </div>
-              );
-            }
-
-            const DASHBOARD_LIMIT = 5;
-            const visibleRows = showAllBadminton ? allRows : allRows.slice(0, DASHBOARD_LIMIT);
-            const hiddenCount = Math.max(0, allRows.length - DASHBOARD_LIMIT);
-
-            return (
-              <>
-                <div className="divide-y divide-slate-100">
-                  {visibleRows.map((row) => {
+        {activeDebtTab === 'BADMINTON' ? (
+          badmintonDebtRows.length === 0 ? (
+            <div className="p-5 text-center text-xs sm:text-sm text-slate-500">
+              {debtViewMode === 'MINE' && myMemberId
+                ? 'Bạn không có khoản nợ Cầu lông nào cần chuyển!'
+                : 'Mọi thành viên & vãng lai đã đóng đủ tiền Cầu lông!'}
+            </div>
+          ) : (
+            <>
+              <div className="divide-y divide-slate-100">
+                {(showAllDebts ? badmintonDebtRows : badmintonDebtRows.slice(0, DEBT_LIMIT)).map(
+                  (row) => {
                     if (row.kind === 'MONTHLY') {
                       const d = row.item;
                       const dateRef = d.issued_at || `${d.month}-01`;
@@ -804,7 +867,7 @@ export function DashboardPage({
                       return (
                         <div
                           key={d.due_id}
-                          className={`p-3.5 flex items-center justify-between gap-2.5 ${
+                          className={`px-4 py-3 flex items-center justify-between gap-2.5 ${
                             ov.rowClass || (isMine ? 'bg-sky-50/40' : '')
                           }`}
                         >
@@ -819,11 +882,6 @@ export function DashboardPage({
                               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
                                 Cầu T{d.month.slice(5, 7)}
                               </span>
-                              {(d.credit_amount ?? 0) > 0 && (
-                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">
-                                  −góp cầu
-                                </span>
-                              )}
                               <OverdueBadge fromDate={dateRef} todayStr={todayStr} />
                             </div>
                             <p className="text-sm font-extrabold text-rose-600 mt-0.5">
@@ -845,7 +903,7 @@ export function DashboardPage({
                                 vietQrUrl: d.vietQrUrl,
                               })
                             }
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shrink-0"
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shrink-0"
                           >
                             <QrCode className="w-3.5 h-3.5" />
                             <span>VietQR</span>
@@ -861,7 +919,7 @@ export function DashboardPage({
                       return (
                         <div
                           key={a.attendance_id}
-                          className={`p-3.5 flex items-center justify-between gap-2.5 ${
+                          className={`px-4 py-3 flex items-center justify-between gap-2.5 ${
                             ov.rowClass || (isMine ? 'bg-sky-50/40' : '')
                           }`}
                         >
@@ -897,7 +955,7 @@ export function DashboardPage({
                                 vietQrUrl: a.vietQrUrl,
                               })
                             }
-                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shrink-0"
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shrink-0"
                           >
                             <QrCode className="w-3.5 h-3.5" />
                             <span>VietQR</span>
@@ -912,7 +970,7 @@ export function DashboardPage({
                     return (
                       <div
                         key={g.attendance_id}
-                        className={`p-3.5 flex items-center justify-between gap-2.5 ${
+                        className={`px-4 py-3 flex items-center justify-between gap-2.5 ${
                           ov.rowClass || (isMine ? 'bg-sky-50/40' : '')
                         }`}
                       >
@@ -948,320 +1006,298 @@ export function DashboardPage({
                               vietQrUrl: g.vietQrUrl,
                             })
                           }
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shrink-0"
+                          className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shrink-0"
                         >
                           <QrCode className="w-3.5 h-3.5" />
                           <span>VietQR</span>
                         </button>
                       </div>
                     );
-                  })}
-                </div>
-
-                {hiddenCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllBadminton((v) => !v)}
-                    className="w-full py-2.5 px-4 border-t border-slate-100 bg-slate-50/70 hover:bg-slate-100 text-xs font-bold text-emerald-700 flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    {showAllBadminton ? (
-                      <>
-                        <ChevronUp className="w-4 h-4" />
-                        <span>Thu gọn danh sách</span>
-                      </>
-                    ) : (
-                      <>
-                        <ChevronDown className="w-4 h-4" />
-                        <span>Xem thêm {hiddenCount} khoản nữa</span>
-                      </>
-                    )}
-                  </button>
+                  }
                 )}
-              </>
-            );
-          })()}
-        </section>
-      )}
-
-      {/* Khối 2: Chuyển khoản Ăn nhậu (tối ưu riêng) */}
-      {filteredDebts.showDrinkingSection && (
-        <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-sm font-bold text-slate-900">Chuyển khoản Ăn nhậu</h2>
-                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-orange-50 text-orange-700">
-                  {filteredDebts.drinkingTransfers.length} khoản •{' '}
-                  {formatVND(filteredDebts.filteredDrinkingTotal)}
-                </span>
               </div>
-              <p className="text-xs text-slate-500">Đã cấn trừ món góp &amp; gộp các buổi nhậu</p>
-            </div>
-            <button
-              type="button"
-              onClick={onGoToDebts}
-              className="text-xs font-semibold text-orange-600 hover:text-orange-700 cursor-pointer shrink-0"
-            >
-              Xem chi tiết →
-            </button>
-          </div>
-
-          {(simplifiedDrinkingDebts.imbalanceAmount ?? 0) !== 0 && (
-            <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 flex items-center gap-2 text-xs font-semibold text-amber-900">
-              <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-              <span>
-                Phát hiện chênh lệch sổ ăn nhậu ({formatVND(simplifiedDrinkingDebts.imbalanceAmount ?? 0)}). Vui lòng kiểm tra mục Công nợ hoặc hoàn tác giao dịch nhầm.
-              </span>
-            </div>
-          )}
-
-          {(() => {
-            const visibleTransfers = filteredDebts.drinkingTransfers;
-
-            if (visibleTransfers.length === 0) {
-              return (
-                <div className="p-5 text-center text-xs sm:text-sm text-slate-500">
-                  {activeFilterCount > 0
-                    ? 'Không có khoản nợ Ăn nhậu nào khớp bộ lọc.'
-                    : debtViewMode === 'MINE' && myMemberId
-                    ? 'Bạn không có khoản nợ Ăn nhậu nào cần chuyển!'
-                    : 'Không có khoản nợ Ăn nhậu nào cần chuyển!'}
-                </div>
-              );
-            }
-
-            const DASHBOARD_LIMIT = 5;
-            const slicedTransfers = showAllDrinking
-              ? visibleTransfers
-              : visibleTransfers.slice(0, DASHBOARD_LIMIT);
-            const hiddenCount = Math.max(0, visibleTransfers.length - DASHBOARD_LIMIT);
-
-            return (
-              <>
-                <div className="divide-y divide-slate-100">
-                  {slicedTransfers.map((tr) => {
-                    const oldestDate = tr.breakdownSessions.map((b) => b.sessionDate).sort()[0];
-                    const ov = oldestDate ? getOverdueInfo(oldestDate, todayStr) : null;
-                    const isMine = myMemberId === tr.fromMember.member_id;
-                    return (
-                      <div
-                        key={`${tr.fromMember.member_id}-${tr.toMember.member_id}`}
-                        className={`p-3.5 flex items-center justify-between gap-2.5 ${
-                          ov?.rowClass || (isMine ? 'bg-sky-50/40' : '')
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 flex-wrap text-sm">
-                            <span className="font-bold text-slate-900">{tr.fromMember.name}</span>
-                            {isMine && (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-600 text-white">
-                                Bạn
-                              </span>
-                            )}
-                            <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                            <span className="font-semibold text-orange-700">{tr.toMember.name}</span>
-                            {oldestDate && <OverdueBadge fromDate={oldestDate} todayStr={todayStr} />}
-                            {tr.isSplitFromMultipleTransfers && (
-                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
-                                Chia nhiều người nhận
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-2 mt-0.5 text-xs text-slate-500 flex-wrap">
-                            <span className="font-extrabold text-rose-600 text-sm">
-                              {formatVND(tr.amount)}
-                            </span>
-                            <span>•</span>
-                            {tr.breakdownSessions.length === 1 ? (
-                              <span>
-                                {formatShortDateVN(tr.breakdownSessions[0].sessionDate)} •{' '}
-                                {tr.breakdownSessions[0].sessionTitle}
-                                {tr.breakdownSessions[0].payerName
-                                  ? ` • Người ứng tiền: ${tr.breakdownSessions[0].payerName}`
-                                  : ''}
-                              </span>
-                            ) : (
-                              <span>{tr.breakdownSessions.length} buổi nhậu</span>
-                            )}
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onOpenQr({
-                              title: `${tr.fromMember.name} → ${tr.toMember.name}`,
-                              subtitle: `Tiền ăn nhậu (${tr.breakdownSessions.length} buổi)`,
-                              amount: tr.amount,
-                              transferContent: tr.transferContent,
-                              bankName: tr.toMember.bank_name,
-                              bankBin: tr.toMember.bank_bin,
-                              accountNo: tr.toMember.account_no,
-                              accountName: tr.toMember.account_name || tr.toMember.name,
-                              vietQrUrl: tr.vietQrUrl,
-                            })
-                          }
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shrink-0"
-                        >
-                          <QrCode className="w-3.5 h-3.5" />
-                          <span>VietQR</span>
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {hiddenCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllDrinking((v) => !v)}
-                    className="w-full py-2.5 px-4 border-t border-slate-100 bg-slate-50/70 hover:bg-slate-100 text-xs font-bold text-orange-600 flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    {showAllDrinking ? (
-                      <>
-                        <ChevronUp className="w-4 h-4" />
-                        <span>Thu gọn danh sách</span>
-                      </>
-                    ) : (
-                      <>
-                        <ChevronDown className="w-4 h-4" />
-                        <span>Xem thêm {hiddenCount} khoản nữa</span>
-                      </>
-                    )}
-                  </button>
-                )}
-              </>
-            );
-          })()}
-        </section>
-      )}
-
-      {/* Biểu đồ chi tiêu Cầu lông vs Ăn nhậu */}
-      <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-bold text-slate-900">So sánh chi Cầu lông &amp; Ăn nhậu</h2>
-            <p className="text-xs text-slate-500">
-              Theo bộ lọc kỳ đang chọn
-              {monthlyBillCostInPeriod > 0
-                ? ` • Tỷ trọng đã gồm hóa đơn sân tháng (${formatVND(monthlyBillCostInPeriod)})`
-                : ''}
-            </p>
-          </div>
-          <div className="inline-flex bg-slate-100 p-1 rounded-xl shrink-0">
-            <button
-              type="button"
-              onClick={() => setChartMode('BAR')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                chartMode === 'BAR' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
-              }`}
-            >
-              <BarChart3 className="w-3.5 h-3.5 shrink-0" />
-              <span>Cột</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setChartMode('PIE')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                chartMode === 'PIE' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
-              }`}
-            >
-              <PieChartIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>Tỷ trọng</span>
-            </button>
-          </div>
-        </div>
-
-        {chartMode === 'BAR' ? (
-          barChartData.length === 0 ? (
-            <div className="h-52 flex items-center justify-center text-xs text-slate-400">
-              Chưa có phát sinh chi tiêu trong kỳ này.
-            </div>
-          ) : (
-            <div className="h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={barChartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
-                  <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748b' }} />
-                  <YAxis tickFormatter={formatCompactAxis} tick={{ fontSize: 11, fill: '#64748b' }} />
-                  <Tooltip
-                    formatter={(value) => formatVND(Number(value) || 0)}
-                    contentStyle={{
-                      borderRadius: '12px',
-                      border: '1px solid #e2e8f0',
-                      fontSize: '12px',
-                    }}
-                  />
-                  <Legend wrapperStyle={{ fontSize: '12px' }} />
-                  <Bar
-                    dataKey="badminton"
-                    name="Chi Cầu lông"
-                    fill="#059669"
-                    radius={[6, 6, 0, 0]}
-                    maxBarSize={32}
-                  />
-                  <Bar
-                    dataKey="drinking"
-                    name="Chi Ăn nhậu"
-                    fill="#f97316"
-                    radius={[6, 6, 0, 0]}
-                    maxBarSize={32}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+              {badmintonDebtRows.length > DEBT_LIMIT && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllDebts((v) => !v)}
+                  className="w-full py-2.5 px-4 border-t border-slate-100 bg-slate-50/70 hover:bg-slate-100 text-xs font-bold text-emerald-700 flex items-center justify-center gap-1 cursor-pointer"
+                >
+                  {showAllDebts ? (
+                    <>
+                      <ChevronUp className="w-4 h-4" />
+                      <span>Thu gọn danh sách</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="w-4 h-4" />
+                      <span>Xem thêm {badmintonDebtRows.length - DEBT_LIMIT} khoản nữa</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </>
           )
-        ) : pieChartData.length === 0 ? (
-          <div className="h-52 flex items-center justify-center text-xs text-slate-400">
-            Chưa có phát sinh chi tiêu trong kỳ này.
+        ) : drinkingDebtRows.length === 0 ? (
+          <div className="p-5 text-center text-xs sm:text-sm text-slate-500">
+            {debtViewMode === 'MINE' && myMemberId
+              ? 'Bạn không có khoản nợ Ăn nhậu nào cần chuyển!'
+              : 'Không có khoản nợ Ăn nhậu nào cần chuyển!'}
           </div>
         ) : (
-          <div className="h-64 w-full flex flex-col sm:flex-row items-center">
-            <div className="w-full h-52 sm:flex-1">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={pieChartData}
-                    dataKey="value"
-                    nameKey="name"
-                    cx="50%"
-                    cy="50%"
-                    innerRadius={52}
-                    outerRadius={80}
-                    paddingAngle={4}
+          <>
+            {(simplifiedDrinkingDebts.imbalanceAmount ?? 0) !== 0 && (
+              <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 flex items-center gap-2 text-xs font-semibold text-amber-900">
+                <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  Phát hiện chênh lệch sổ ăn nhậu ({formatVND(simplifiedDrinkingDebts.imbalanceAmount ?? 0)}).
+                </span>
+              </div>
+            )}
+            <div className="divide-y divide-slate-100">
+              {(showAllDebts ? drinkingDebtRows : drinkingDebtRows.slice(0, DEBT_LIMIT)).map((tr) => {
+                const oldestDate = tr.breakdownSessions.map((b) => b.sessionDate).sort()[0];
+                const ov = oldestDate ? getOverdueInfo(oldestDate, todayStr) : null;
+                const isMine = myMemberId === tr.fromMember.member_id;
+                return (
+                  <div
+                    key={`${tr.fromMember.member_id}-${tr.toMember.member_id}`}
+                    className={`px-4 py-3 flex items-center justify-between gap-2.5 ${
+                      ov?.rowClass || (isMine ? 'bg-sky-50/40' : '')
+                    }`}
                   >
-                    {pieChartData.map((item) => (
-                      <Cell key={item.name} fill={item.color} />
-                    ))}
-                  </Pie>
-                  <Tooltip formatter={(value) => formatVND(Number(value) || 0)} />
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="flex sm:flex-col gap-4 sm:gap-2 text-xs pr-2">
-              {pieChartData.map((item) => (
-                <div key={item.name} className="flex items-center gap-2">
-                  <span
-                    className="w-3 h-3 rounded-full shrink-0"
-                    style={{ backgroundColor: item.color }}
-                  />
-                  <div>
-                    <p className="text-slate-500">{item.name}</p>
-                    <p className="font-bold text-slate-900">{formatVND(item.value)}</p>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 flex-wrap text-sm">
+                        <span className="font-bold text-slate-900">{tr.fromMember.name}</span>
+                        {isMine && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-600 text-white">
+                            Bạn
+                          </span>
+                        )}
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <span className="font-semibold text-orange-700">{tr.toMember.name}</span>
+                        {oldestDate && <OverdueBadge fromDate={oldestDate} todayStr={todayStr} />}
+                      </div>
+                      <div className="flex items-center gap-2 mt-0.5 text-xs text-slate-500 flex-wrap">
+                        <span className="font-extrabold text-rose-600 text-sm">
+                          {formatVND(tr.amount)}
+                        </span>
+                        <span>•</span>
+                        <span>
+                          {tr.breakdownSessions.length === 1
+                            ? `${formatShortDateVN(tr.breakdownSessions[0].sessionDate)} • ${
+                                tr.breakdownSessions[0].sessionTitle
+                              }`
+                            : `${tr.breakdownSessions.length} buổi nhậu`}
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenQr({
+                          title: `${tr.fromMember.name} → ${tr.toMember.name}`,
+                          subtitle: `Tiền ăn nhậu (${tr.breakdownSessions.length} buổi)`,
+                          amount: tr.amount,
+                          transferContent: tr.transferContent,
+                          bankName: tr.toMember.bank_name,
+                          bankBin: tr.toMember.bank_bin,
+                          accountNo: tr.toMember.account_no,
+                          accountName: tr.toMember.account_name || tr.toMember.name,
+                          vietQrUrl: tr.vietQrUrl,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer shrink-0"
+                    >
+                      <QrCode className="w-3.5 h-3.5" />
+                      <span>VietQR</span>
+                    </button>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
+            {drinkingDebtRows.length > DEBT_LIMIT && (
+              <button
+                type="button"
+                onClick={() => setShowAllDebts((v) => !v)}
+                className="w-full py-2.5 px-4 border-t border-slate-100 bg-slate-50/70 hover:bg-slate-100 text-xs font-bold text-orange-600 flex items-center justify-center gap-1 cursor-pointer"
+              >
+                {showAllDebts ? (
+                  <>
+                    <ChevronUp className="w-4 h-4" />
+                    <span>Thu gọn danh sách</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="w-4 h-4" />
+                    <span>Xem thêm {drinkingDebtRows.length - DEBT_LIMIT} khoản nữa</span>
+                  </>
+                )}
+              </button>
+            )}
+          </>
+        )}
+      </section>
+
+      {/* Thanh tỷ trọng chi tiêu gọn + Biểu đồ chi tiết thu gọn */}
+      <section className="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-xs space-y-2.5">
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900">Tỷ trọng chi tiêu kỳ này</h2>
+            <p className="text-[11px] text-slate-500">
+              Cầu lông {badmintonSharePct}% ({formatVND(badmintonDisplayCost)}) • Ăn nhậu{' '}
+              {drinkingSharePct}% ({formatVND(drinkingCostInPeriod)})
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowDetailedChart((v) => !v)}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>{showDetailedChart ? 'Ẩn biểu đồ' : 'Biểu đồ chi tiết'}</span>
+          </button>
+        </div>
+
+        <div className="h-2.5 rounded-full bg-slate-100 overflow-hidden flex">
+          {badmintonSharePct > 0 && (
+            <div
+              className="h-full bg-emerald-600 transition-all"
+              style={{ width: `${badmintonSharePct}%` }}
+            />
+          )}
+          {drinkingSharePct > 0 && (
+            <div
+              className="h-full bg-orange-500 transition-all"
+              style={{ width: `${drinkingSharePct}%` }}
+            />
+          )}
+        </div>
+
+        {showDetailedChart && (
+          <div className="pt-2 border-t border-slate-100 space-y-3">
+            <div className="flex justify-end">
+              <div className="inline-flex bg-slate-100 p-1 rounded-xl shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setChartMode('BAR')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                    chartMode === 'BAR' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                  }`}
+                >
+                  <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Cột</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChartMode('PIE')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                    chartMode === 'PIE' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-500'
+                  }`}
+                >
+                  <PieChartIcon className="w-3.5 h-3.5 shrink-0" />
+                  <span>Tỷ trọng</span>
+                </button>
+              </div>
+            </div>
+
+            {chartMode === 'BAR' ? (
+              barChartData.length === 0 ? (
+                <div className="h-48 flex items-center justify-center text-xs text-slate-400">
+                  Chưa có phát sinh chi tiêu trong kỳ này.
+                </div>
+              ) : (
+                <div className="h-56 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={barChartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" vertical={false} />
+                      <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#64748b' }} />
+                      <YAxis
+                        tickFormatter={formatCompactAxis}
+                        tick={{ fontSize: 11, fill: '#64748b' }}
+                      />
+                      <Tooltip
+                        formatter={(value) => formatVND(Number(value) || 0)}
+                        contentStyle={{
+                          borderRadius: '12px',
+                          border: '1px solid #e2e8f0',
+                          fontSize: '12px',
+                        }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
+                      <Bar
+                        dataKey="badminton"
+                        name="Chi Cầu lông"
+                        fill="#059669"
+                        radius={[6, 6, 0, 0]}
+                        maxBarSize={32}
+                      />
+                      <Bar
+                        dataKey="drinking"
+                        name="Chi Ăn nhậu"
+                        fill="#f97316"
+                        radius={[6, 6, 0, 0]}
+                        maxBarSize={32}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )
+            ) : pieChartData.length === 0 ? (
+              <div className="h-48 flex items-center justify-center text-xs text-slate-400">
+                Chưa có phát sinh chi tiêu trong kỳ này.
+              </div>
+            ) : (
+              <div className="h-56 w-full flex flex-col sm:flex-row items-center">
+                <div className="w-full h-48 sm:flex-1">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={pieChartData}
+                        dataKey="value"
+                        nameKey="name"
+                        cx="50%"
+                        cy="50%"
+                        innerRadius={48}
+                        outerRadius={76}
+                        paddingAngle={4}
+                      >
+                        {pieChartData.map((item) => (
+                          <Cell key={item.name} fill={item.color} />
+                        ))}
+                      </Pie>
+                      <Tooltip formatter={(value) => formatVND(Number(value) || 0)} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="flex sm:flex-col gap-4 sm:gap-2 text-xs pr-2">
+                  {pieChartData.map((item) => (
+                    <div key={item.name} className="flex items-center gap-2">
+                      <span
+                        className="w-3 h-3 rounded-full shrink-0"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <div>
+                        <p className="text-slate-500">{item.name}</p>
+                        <p className="font-bold text-slate-900">{formatVND(item.value)}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </section>
 
-      {/* Buổi gần nhất */}
+      {/* Buổi gần nhất: mở chi tiết ngay tại chỗ + nhảy Công nợ / Lịch sử buổi */}
       <section className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
           <div>
             <h2 className="text-sm font-bold text-slate-900">Buổi gần nhất</h2>
-            <p className="text-xs text-slate-400">{periodSessions.length} buổi trong kỳ đang chọn</p>
+            <p className="text-xs text-slate-400">
+              Bấm vào buổi để xem chi tiết hoặc nhảy vào công nợ
+            </p>
           </div>
           <button
             type="button"
@@ -1271,59 +1307,135 @@ export function DashboardPage({
             Xem tất cả →
           </button>
         </div>
+
         {recentSessions.length === 0 ? (
           <div className="p-6 text-center text-xs text-slate-400">Chưa có buổi chơi nào.</div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {recentSessions.map((s) => (
-              <button
-                key={s.session_id}
-                type="button"
-                onClick={() => (onGoToSessions ? onGoToSessions(s.type) : onGoToDebts())}
-                className="w-full text-left px-4 py-3 flex items-center justify-between gap-3 hover:bg-slate-50 active:bg-slate-100/80 transition cursor-pointer"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span
-                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        s.type === 'BADMINTON'
-                          ? 'bg-emerald-50 text-emerald-700'
-                          : 'bg-orange-50 text-orange-700'
-                      }`}
-                    >
-                      {s.type === 'BADMINTON' ? 'Cầu lông' : 'Ăn nhậu'}
-                    </span>
-                    {s.type === 'BADMINTON' && s.billing_mode === 'AD_HOC' && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
-                        Phát sinh
-                      </span>
-                    )}
-                    <span className="text-xs text-slate-400">{formatDateVN(s.date)}</span>
-                  </div>
-                  <p className="text-sm font-semibold text-slate-900 truncate mt-1">{s.title}</p>
-                  {(s.type === 'DRINKING' || (s.type === 'BADMINTON' && s.billing_mode === 'AD_HOC')) &&
-                    (s.payer_name || s.payer_id) && (
-                      <p
-                        className={`text-[11px] font-medium mt-0.5 truncate ${
-                          s.type === 'BADMINTON' ? 'text-sky-700' : 'text-orange-700'
-                        }`}
-                      >
-                        Người ứng tiền:{' '}
-                        {s.payer_name ||
-                          bootstrap?.members.find((m) => m.member_id === s.payer_id)?.name ||
-                          s.payer_id}
-                      </p>
-                    )}
+            {recentSessions.map((s) => {
+              const isExpanded = expandedSessionId === s.session_id;
+              const detail = sessionDetailCache[s.session_id];
+              const unpaidCount = unpaidCountBySession.get(s.session_id) || 0;
+              return (
+                <div key={s.session_id}>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleRecentDetail(s.session_id)}
+                    className="w-full text-left px-4 py-3 flex items-center justify-between gap-3 hover:bg-slate-50 active:bg-slate-100/80 transition cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            s.type === 'BADMINTON'
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : 'bg-orange-50 text-orange-700'
+                          }`}
+                        >
+                          {s.type === 'BADMINTON' ? 'Cầu lông' : 'Ăn nhậu'}
+                        </span>
+                        {s.type === 'BADMINTON' && s.billing_mode === 'AD_HOC' && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
+                            Phát sinh
+                          </span>
+                        )}
+                        <span className="text-xs text-slate-400">{formatDateVN(s.date)}</span>
+                        {unpaidCount > 0 ? (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700">
+                            Chưa thu {unpaidCount}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700">
+                            Đã đủ
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-sm font-semibold text-slate-900 truncate mt-1">{s.title}</p>
+                      {(s.type === 'DRINKING' ||
+                        (s.type === 'BADMINTON' && s.billing_mode === 'AD_HOC')) &&
+                        (s.payer_name || s.payer_id) && (
+                          <p
+                            className={`text-[11px] font-medium mt-0.5 truncate ${
+                              s.type === 'BADMINTON' ? 'text-sky-700' : 'text-orange-700'
+                            }`}
+                          >
+                            Người ứng:{' '}
+                            {s.payer_name ||
+                              membersMap.get(s.payer_id)?.name ||
+                              s.payer_id}
+                          </p>
+                        )}
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-right">
+                        <p className="text-sm font-bold text-slate-900">{formatVND(s.total_amount)}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {s.attendee_count} người
+                          {s.per_person_amount > 0 ? ` • ${formatVND(s.per_person_amount)}/ng` : ''}
+                        </p>
+                      </div>
+                      {isExpanded ? (
+                        <ChevronUp className="w-4 h-4 text-slate-400" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-slate-400" />
+                      )}
+                    </div>
+                  </button>
+
+                  {isExpanded && (
+                    <div>
+                      <SessionDetailPanel
+                        session={s}
+                        detail={detail}
+                        loading={loadingSessionId === s.session_id}
+                        membersMap={membersMap}
+                        myMemberId={myMemberId}
+                        isEditor={isEditor}
+                        treasurer={treasurer}
+                        settings={bootstrap?.settings}
+                        busyKey={busyKey}
+                        onOpenQr={onOpenQr}
+                        onMarkBadmintonPaid={handleInlineMarkBadmintonPaid}
+                        onMarkDrinkingPaid={handleInlineMarkDrinkingPaid}
+                      />
+                      <div className="bg-slate-50 border-t border-slate-200/70 px-3 py-2 flex items-center justify-end gap-2 flex-wrap">
+                        {unpaidCount > 0 && onGoToSessionDebts && (
+                          <button
+                            type="button"
+                            onClick={() => onGoToSessionDebts(s)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                          >
+                            <span>Xem công nợ buổi này</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {onGoToSessionDetail && (
+                          <button
+                            type="button"
+                            onClick={() => onGoToSessionDetail(s)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>Mở trong Lịch sử buổi</span>
+                          </button>
+                        )}
+                        {isEditor && onEditSession && (
+                          <button
+                            type="button"
+                            onClick={() => onEditSession(s)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>Sửa buổi</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <div className="text-right shrink-0">
-                  <p className="text-sm font-bold text-slate-900">{formatVND(s.total_amount)}</p>
-                  <p className="text-[11px] text-slate-500">
-                    {s.attendee_count} người
-                    {s.per_person_amount > 0 ? ` • ${formatVND(s.per_person_amount)}/ng` : ''}
-                  </p>
-                </div>
-              </button>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

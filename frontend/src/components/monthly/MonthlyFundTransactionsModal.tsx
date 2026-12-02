@@ -5,6 +5,8 @@ import { useToast } from '../../contexts/ToastContext';
 import { saveMonthlyFundTransactions } from '../../services/api';
 import type {
   ClubFundTransaction,
+  FundAccountId,
+  FundLedgerEntryType,
   FundTransactionCategory,
   FundTransactionType,
 } from '../../types';
@@ -20,11 +22,23 @@ export interface MonthlyFundTransactionsModalProps {
 const FUND_CATEGORY_OPTIONS: Array<{ value: FundTransactionCategory; label: string }> = [
   { value: 'GIFT_EVENT', label: 'Quà / Sinh nhật CLB' },
   { value: 'INTERCLUB', label: 'Thu / Chi giao lưu' },
+  { value: 'RESERVE_TOPUP', label: 'Nạp Quỹ Dự phòng CLB' },
   { value: 'OVERTIME_PAID', label: 'Chi sân thêm giờ từ quỹ' },
   { value: 'CUSTOM_MEMBER', label: 'Thu đóng thỏa thuận lẻ' },
   { value: 'SHUTTLE_REFUND', label: 'Hoàn tiền cầu từ quỹ' },
   { value: 'OTHER', label: 'Khác' },
 ];
+
+function suggestFundForCategory(category: FundTransactionCategory): FundAccountId {
+  if (
+    category === 'GIFT_EVENT' ||
+    category === 'INTERCLUB' ||
+    category === 'RESERVE_TOPUP'
+  ) {
+    return 'RESERVE_FUND';
+  }
+  return 'OPERATING_FUND';
+}
 
 function formatMonthLabel(monthStr: string): string {
   const [y, m] = monthStr.split('-');
@@ -46,15 +60,26 @@ export function MonthlyFundTransactionsModal({
   const { idToken, handleApiError } = useAuth();
   const toast = useToast();
 
+  const manualTransactions = transactions.filter(
+    (t) => t.entry_type !== 'TRANSFER_IN' && t.entry_type !== 'TRANSFER_OUT'
+  );
+  const transferCount = transactions.length - manualTransactions.length;
+
   const [drafts, setDrafts] = useState<ClubFundTransaction[]>(() => {
-    if (transactions.length > 0) {
-      return transactions.map((t) => ({ ...t }));
+    if (manualTransactions.length > 0) {
+      return manualTransactions.map((t) => ({
+        ...t,
+        fund_id: t.fund_id || 'OPERATING_FUND',
+        entry_type: t.entry_type || (t.type === 'INCOME' ? 'INCOME' : 'EXPENSE'),
+      }));
     }
     return [
       {
         id: `FND_${Date.now()}`,
         date: defaultDateForMonth(activeMonth),
         type: 'EXPENSE',
+        entry_type: 'EXPENSE',
+        fund_id: 'RESERVE_FUND',
         category: 'GIFT_EVENT',
         amount: 0,
         note: '',
@@ -64,13 +89,17 @@ export function MonthlyFundTransactionsModal({
   const [busy, setBusy] = useState(false);
 
   const handleAddDraft = (type: FundTransactionType = 'EXPENSE') => {
+    const defaultCategory: FundTransactionCategory =
+      type === 'INCOME' ? 'INTERCLUB' : 'GIFT_EVENT';
     setDrafts((prev) => [
       ...prev,
       {
         id: `FND_${Date.now()}_${prev.length}`,
         date: defaultDateForMonth(activeMonth),
         type,
-        category: type === 'INCOME' ? 'INTERCLUB' : 'GIFT_EVENT',
+        entry_type: type,
+        fund_id: suggestFundForCategory(defaultCategory),
+        category: defaultCategory,
         amount: 0,
         note: '',
       },
@@ -88,6 +117,8 @@ export function MonthlyFundTransactionsModal({
           id: t.id,
           date: t.date || defaultDateForMonth(activeMonth),
           type: t.type,
+          entry_type: (t.entry_type || t.type) as FundLedgerEntryType,
+          fund_id: (t.fund_id || 'OPERATING_FUND') as FundAccountId,
           category: t.category,
           amount: Math.round(Number(t.amount) || 0),
           note: (t.note || '').trim(),
@@ -98,7 +129,7 @@ export function MonthlyFundTransactionsModal({
       });
       onClose();
       await onSuccess();
-      toast.success(`Đã lưu sổ Thu / Chi quỹ khác ${formatMonthLabel(activeMonth)}.`);
+      toast.success(`Đã lưu sổ Thu / Chi quỹ ${formatMonthLabel(activeMonth)}.`);
     } catch (err) {
       handleApiError(err);
     } finally {
@@ -135,6 +166,11 @@ export function MonthlyFundTransactionsModal({
         </div>
 
         <div className="space-y-2.5">
+          {transferCount > 0 && (
+            <p className="text-[11px] text-violet-800 bg-violet-50 border border-violet-200 rounded-xl px-3 py-2">
+              Tháng này có <strong>{transferCount} bút toán Kết chuyển</strong> giữa 2 quỹ (được giữ nguyên, không bị thay đổi khi lưu bảng này).
+            </p>
+          )}
           {drafts.length === 0 ? (
             <p className="text-xs text-slate-500 bg-slate-50 rounded-xl px-3 py-2.5 border border-slate-100">
               Chưa có khoản Thu / Chi quỹ nào. Bấm nút bên dưới để thêm.
@@ -146,36 +182,57 @@ export function MonthlyFundTransactionsModal({
                 className="rounded-xl bg-slate-50 border border-slate-200 p-3 space-y-2"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="grid grid-cols-2 gap-1.5 flex-1">
+                  <div className="grid grid-cols-3 gap-1 flex-1">
                     <button
                       type="button"
                       onClick={() =>
                         setDrafts((prev) =>
-                          prev.map((it, i) => (i === idx ? { ...it, type: 'INCOME' } : it))
+                          prev.map((it, i) =>
+                            i === idx ? { ...it, type: 'INCOME', entry_type: 'INCOME' } : it
+                          )
                         )
                       }
-                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
-                        t.type === 'INCOME'
+                      className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                        t.type === 'INCOME' && t.entry_type !== 'ADJUSTMENT'
                           ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
                           : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
-                      Thu (+Quỹ)
+                      Thu (+)
                     </button>
                     <button
                       type="button"
                       onClick={() =>
                         setDrafts((prev) =>
-                          prev.map((it, i) => (i === idx ? { ...it, type: 'EXPENSE' } : it))
+                          prev.map((it, i) =>
+                            i === idx ? { ...it, type: 'EXPENSE', entry_type: 'EXPENSE' } : it
+                          )
                         )
                       }
-                      className={`py-1.5 px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
-                        t.type === 'EXPENSE'
+                      className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                        t.type === 'EXPENSE' && t.entry_type !== 'ADJUSTMENT'
                           ? 'bg-rose-600 text-white border-rose-600 shadow-xs'
                           : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
-                      Chi (−Quỹ)
+                      Chi (−)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDrafts((prev) =>
+                          prev.map((it, i) =>
+                            i === idx ? { ...it, entry_type: 'ADJUSTMENT' } : it
+                          )
+                        )
+                      }
+                      className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                        t.entry_type === 'ADJUSTMENT'
+                          ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      Điều chỉnh
                     </button>
                   </div>
                   <button
@@ -185,6 +242,79 @@ export function MonthlyFundTransactionsModal({
                     aria-label="Xóa dòng thu chi quỹ"
                   >
                     <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {t.entry_type === 'ADJUSTMENT' && (
+                  <div className="flex items-center gap-1.5 text-[11px]">
+                    <span className="text-amber-800 font-semibold">Hướng điều chỉnh:</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDrafts((prev) =>
+                          prev.map((it, i) => (i === idx ? { ...it, type: 'INCOME' } : it))
+                        )
+                      }
+                      className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
+                        t.type === 'INCOME'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-white border border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      Tăng (+Quỹ)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDrafts((prev) =>
+                          prev.map((it, i) => (i === idx ? { ...it, type: 'EXPENSE' } : it))
+                        )
+                      }
+                      className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
+                        t.type === 'EXPENSE'
+                          ? 'bg-rose-600 text-white'
+                          : 'bg-white border border-slate-200 text-slate-600'
+                      }`}
+                    >
+                      Giảm (−Quỹ)
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDrafts((prev) =>
+                        prev.map((it, i) =>
+                          i === idx ? { ...it, fund_id: 'OPERATING_FUND' } : it
+                        )
+                      )
+                    }
+                    className={`py-1 px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                      (t.fund_id || 'OPERATING_FUND') === 'OPERATING_FUND'
+                        ? 'bg-sky-700 text-white border-sky-700'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    Quỹ Sân tháng (bù trừ)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDrafts((prev) =>
+                        prev.map((it, i) =>
+                          i === idx ? { ...it, fund_id: 'RESERVE_FUND' } : it
+                        )
+                      )
+                    }
+                    className={`py-1 px-2 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                      t.fund_id === 'RESERVE_FUND'
+                        ? 'bg-violet-700 text-white border-violet-700'
+                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    Quỹ Dự phòng CLB
                   </button>
                 </div>
 
@@ -206,15 +336,20 @@ export function MonthlyFundTransactionsModal({
                     <label className="block text-[10px] text-slate-500 mb-0.5">Danh mục</label>
                     <select
                       value={t.category}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextCat = e.target.value as FundTransactionCategory;
                         setDrafts((prev) =>
                           prev.map((it, i) =>
                             i === idx
-                              ? { ...it, category: e.target.value as FundTransactionCategory }
+                              ? {
+                                  ...it,
+                                  category: nextCat,
+                                  fund_id: suggestFundForCategory(nextCat),
+                                }
                               : it
                           )
-                        )
-                      }
+                        );
+                      }}
                       className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-xs font-semibold"
                     >
                       {FUND_CATEGORY_OPTIONS.map((opt) => (

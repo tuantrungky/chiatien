@@ -282,6 +282,14 @@ function doPost(e) {
           result = saveMonthlyFundTransactionsRecord(payload, auth.email);
           break;
 
+        case 'transferBetweenFunds':
+          result = transferBetweenFundsRecord(payload, auth.email);
+          break;
+
+        case 'deleteFundLedgerEntry':
+          result = deleteFundLedgerEntryRecord(payload);
+          break;
+
         case 'markDuePaid':
           result = markDuePaidRecord(payload, auth.email);
           break;

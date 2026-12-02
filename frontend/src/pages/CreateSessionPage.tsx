@@ -58,7 +58,11 @@ interface CreateSessionPageProps {
   initialDate?: string;
   initialAdhoc?: boolean;
   onCancelEdit: () => void;
-  onSaved: () => Promise<void>;
+  onSaved: (saved: {
+    session: Session;
+    isEdit: boolean;
+    hasUnpaidDebts: boolean;
+  }) => Promise<void>;
 }
 
 interface QuickGuestItem {
@@ -679,13 +683,26 @@ export function CreateSessionPage({
             };
 
       if (editingSession) {
-        await updateSession(idToken, { ...payload, sessionId: editingSession.session_id });
-        toast.success('Đã cập nhật buổi chơi thành công!');
+        const updated = await updateSession(idToken, {
+          ...payload,
+          sessionId: editingSession.session_id,
+        });
+        await onSaved({
+          session: updated.session,
+          isEdit: true,
+          hasUnpaidDebts: false,
+        });
       } else {
-        await createSession(idToken, payload);
-        toast.success('Đã lưu buổi mới thành công!');
+        const created = await createSession(idToken, payload);
+        const hasUnpaidDebts = created.attendances.some(
+          (a) => !a.is_paid && (a.fee_amount > 0 || a.net_amount > 0)
+        );
+        await onSaved({
+          session: created.session,
+          isEdit: false,
+          hasUnpaidDebts,
+        });
       }
-      await onSaved();
     } catch (err) {
       setErrorMsg(handleApiError(err));
     } finally {

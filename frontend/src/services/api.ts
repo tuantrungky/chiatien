@@ -31,6 +31,7 @@ import type {
   Session,
   SessionDetailData,
   SettingsMap,
+  TransferFundsPayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
@@ -228,6 +229,21 @@ export async function saveMonthlyFundTransactions(
   payload: SaveMonthlyFundTransactionsPayload
 ): Promise<MonthlyBillData> {
   return (await resolveProvider()).saveMonthlyFundTransactions(idToken, payload);
+}
+
+export async function transferBetweenFunds(
+  idToken: string,
+  payload: TransferFundsPayload
+): Promise<MonthlyBillData> {
+  return (await resolveProvider()).transferBetweenFunds(idToken, payload);
+}
+
+export async function deleteFundLedgerEntry(
+  idToken: string,
+  entryId: string,
+  month?: string
+): Promise<MonthlyBillData> {
+  return (await resolveProvider()).deleteFundLedgerEntry(idToken, entryId, month);
 }
 
 export async function markDuePaid(
