@@ -68,6 +68,7 @@ export interface CombinedReconciliationSummary {
   totalCol1Monthly: number;
   totalCol2Guest: number;
   totalCol2AdhocGross: number;
+  totalCol2ClubShuttle: number;
   totalCollectFromMembers: number;
   totalRefundToMembers: number;
   treasurerSelfNet: number;
@@ -179,6 +180,7 @@ export function buildCombinedReconciliation(params: {
         totalCol1Monthly: 0,
         totalCol2Guest: 0,
         totalCol2AdhocGross: 0,
+        totalCol2ClubShuttle: 0,
         totalCollectFromMembers: 0,
         totalRefundToMembers: 0,
         treasurerSelfNet: 0,
@@ -231,20 +233,83 @@ export function buildCombinedReconciliation(params: {
   }
 
   // Cột 2B: Cầu lông phát sinh (AD_HOC) chưa thanh toán
+  // Nếu buổi có chọn Cầu Quỹ nhóm (CLUB_FUND): giới hạn phần hoàn người ứng sân <= Tiền sân + Chi phí khác - Phần tự chơi;
+  // phần tiền cầu quỹ đẩy thẳng về Quỹ CLB (totalCol2ClubShuttle) thay vì trả dư cho người ứng sân.
+  const sessionsMap = new Map<string, Session>();
+  for (const s of sessions) sessionsMap.set(s.session_id, s);
+
+  const adhocBySession = new Map<string, BadmintonAdhocDueItem[]>();
   let totalCol2AdhocGross = 0;
+  let totalCol2ClubShuttle = 0;
   for (const a of debts.badminton.adhocDues || []) {
     if (!isAllMonths && String(a.session_date || '').slice(0, 7) !== filterMonth) continue;
-    const amt = Math.round(Number(a.amount) || 0);
-    totalCol2AdhocGross += amt;
-    const debtor = ensureMember(a.member_id, a.member_name);
-    debtor.col2Adhoc += amt;
-    debtor.adhocOwedDues.push(a);
+    const list = adhocBySession.get(a.session_id) || [];
+    list.push(a);
+    adhocBySession.set(a.session_id, list);
+  }
 
-    if (a.creditor_id && a.creditor_id !== a.member_id) {
-      const creditor = ensureMember(a.creditor_id, a.creditor_name);
-      creditor.col2Adhoc -= amt;
-      creditor.adhocReceivableDues.push(a);
+  for (const [sessionId, groupDues] of adhocBySession.entries()) {
+    const sess = sessionsMap.get(sessionId);
+    let isClubFundShuttle = false;
+    if (sess?.cost_detail && (Number(sess.shuttle_amount) || 0) > 0) {
+      try {
+        const parsed = JSON.parse(sess.cost_detail) as { shuttleSource?: string };
+        isClubFundShuttle = parsed?.shuttleSource === 'CLUB_FUND';
+      } catch {
+        isClubFundShuttle = false;
+      }
     }
+
+    let sumUnpaidOwed = 0;
+    for (const a of groupDues) {
+      const amt = Math.round(Number(a.amount) || 0);
+      totalCol2AdhocGross += amt;
+      sumUnpaidOwed += amt;
+      const debtor = ensureMember(a.member_id, a.member_name);
+      debtor.col2Adhoc += amt;
+      debtor.adhocOwedDues.push(a);
+    }
+
+    if (!isClubFundShuttle) {
+      for (const a of groupDues) {
+        const amt = Math.round(Number(a.amount) || 0);
+        if (a.creditor_id && a.creditor_id !== a.member_id) {
+          const creditor = ensureMember(a.creditor_id, a.creditor_name);
+          creditor.col2Adhoc -= amt;
+          creditor.adhocReceivableDues.push(a);
+        }
+      }
+      continue;
+    }
+
+    const payerAdvance = Math.max(
+      0,
+      Math.round((Number(sess?.court_amount) || 0) + (Number(sess?.other_amount) || 0))
+    );
+    if (payerAdvance === 0) {
+      totalCol2ClubShuttle += sumUnpaidOwed;
+      continue;
+    }
+
+    const payerId = String(sess?.payer_id || groupDues[0]?.creditor_id || '').trim();
+    const payerInUnpaid = groupDues.some((a) => a.member_id === payerId);
+    const payerOwnShare = payerInUnpaid ? 0 : Math.round(Number(sess?.per_person_amount) || 0);
+    const roundingSurplus = Math.max(
+      0,
+      Math.round(Number(sess?.per_person_amount) || 0) *
+        Math.max(0, Math.round(Number(sess?.attendee_count) || 0)) -
+        Math.round(Number(sess?.total_amount) || 0)
+    );
+    // Chính sách #4: Phần tiền lẻ do làm tròn ceil trả cho người đứng ra thanh toán hộ
+    const payerMaxReceivable = Math.max(0, payerAdvance - payerOwnShare) + roundingSurplus;
+    const creditorCredit = Math.min(sumUnpaidOwed, payerMaxReceivable);
+
+    if (creditorCredit > 0 && payerId) {
+      const creditor = ensureMember(payerId, sess?.payer_name || groupDues[0]?.creditor_name);
+      creditor.col2Adhoc -= creditorCredit;
+      creditor.adhocReceivableDues.push(...groupDues);
+    }
+    totalCol2ClubShuttle += Math.max(0, sumUnpaidOwed - creditorCredit);
   }
 
   // Cột 3: Ăn nhậu (balance < 0 là con nợ => col3Drinking > 0; balance > 0 là chủ nợ => col3Drinking < 0)
@@ -445,6 +510,7 @@ export function buildCombinedReconciliation(params: {
       totalCol1Monthly,
       totalCol2Guest,
       totalCol2AdhocGross,
+      totalCol2ClubShuttle,
       totalCollectFromMembers,
       totalRefundToMembers,
       treasurerSelfNet,

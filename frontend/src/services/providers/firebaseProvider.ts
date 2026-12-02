@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   documentId,
   getDoc,
@@ -9,6 +10,7 @@ import {
   orderBy,
   query,
   runTransaction,
+  setDoc,
   where,
   writeBatch,
   type DocumentData,
@@ -17,9 +19,11 @@ import {
 import { assertOptimisticRevision } from '../../utils/optimisticLock';
 import type {
   AllDataResponse,
+  AllowedEmailRecord,
   Attendance,
   BootstrapData,
   CloseMonthPayload,
+  ClubInviteConfig,
   ConfirmPaymentPayload,
   ConfirmPaymentResponse,
   CreateSessionPayload,
@@ -51,6 +55,7 @@ import type {
   SettingsMap,
   Settlement,
   TransferFundsPayload,
+  UpdateMonthlyBillChecklistPayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
@@ -82,6 +87,7 @@ import {
   planSaveMonthlyFundTransactions,
   planTransferBetweenFunds,
   planUndoSettlement,
+  planUpdateMonthlyBillChecklist,
   planUpdateScheduleDay,
   planUpdateSession,
   planUpdateSettings,
@@ -443,55 +449,74 @@ async function verifyActorEditorRole(idToken: string): Promise<{
   name: string;
   role: EditorRole;
   isEditor: boolean;
+  isClubMember: boolean;
   linkedMemberId: string;
 }> {
   const db = getFirebaseDb();
   const actor = resolveCurrentActor(idToken);
-  const [editorSnap, privSnap] = await Promise.all([
-    getDoc(doc(db, 'editors', actor.email)),
-    getDocs(query(collection(db, 'members_private'), where('email', '==', actor.email))).catch(
-      () => null
-    ),
+  const [editorSnap, allowedSnap] = await Promise.all([
+    getDoc(doc(db, 'editors', actor.email)).catch(() => null),
+    getDoc(doc(db, 'allowed_emails', actor.email)).catch(() => null),
   ]);
 
-  let linkedMemberId = '';
-  let linkedMemberName = '';
-  const privDoc = privSnap?.docs[0]?.data() as MemberPrivateRecord | undefined;
-  if (privDoc?.member_id) {
-    linkedMemberId = privDoc.member_id;
-    const mSnap = await getDoc(doc(db, 'members', linkedMemberId));
-    if (mSnap.exists()) {
-      linkedMemberName = String((mSnap.data() as Member).name || '').trim();
-    }
-  } else {
-    // Fallback nhẹ trong thời gian chuyển đổi trước khi chạy migrate members_private
-    try {
-      const legacySnap = await getDocs(
-        query(collection(db, 'members'), where('email', '==', actor.email))
-      );
-      const legacyMember = legacySnap.docs[0]?.data() as Member | undefined;
-      if (legacyMember) {
-        linkedMemberId = legacyMember.member_id || '';
-        linkedMemberName = legacyMember.name || '';
-      }
-    } catch {
-      // Ignore if legacy fallback fails
+  let isEditor = false;
+  let editorRole: EditorRole = 'MEMBER';
+  let editorDisplayName = '';
+
+  if (editorSnap?.exists()) {
+    const ed = editorSnap.data() as Editor;
+    if (ed.is_active === true) {
+      isEditor = true;
+      editorRole = String(ed.role || 'EDITOR').toUpperCase() === 'ADMIN' ? 'ADMIN' : 'EDITOR';
+      editorDisplayName = String(ed.name || '').trim();
     }
   }
 
-  if (editorSnap.exists()) {
-    const ed = editorSnap.data() as Editor;
-    const isActive = ed.is_active === true;
-    const role = (String(ed.role || 'EDITOR').toUpperCase() === 'ADMIN' ? 'ADMIN' : 'EDITOR') as EditorRole;
-    if (isActive) {
-      return {
-        email: actor.email,
-        name: String(ed.name || actor.name || actor.email).trim(),
-        role,
-        isEditor: true,
-        linkedMemberId,
-      };
+  const allowedActive = Boolean(
+    allowedSnap?.exists() && (allowedSnap.data() as AllowedEmailRecord | undefined)?.is_active === true
+  );
+  const isClubMember = isEditor || allowedActive;
+
+  let linkedMemberId = '';
+  let linkedMemberName = '';
+
+  if (isClubMember) {
+    const privSnap = await getDocs(
+      query(collection(db, 'members_private'), where('email', '==', actor.email))
+    ).catch(() => null);
+    const privDoc = privSnap?.docs[0]?.data() as MemberPrivateRecord | undefined;
+    if (privDoc?.member_id) {
+      linkedMemberId = privDoc.member_id;
+      const mSnap = await getDoc(doc(db, 'members', linkedMemberId)).catch(() => null);
+      if (mSnap?.exists()) {
+        linkedMemberName = String((mSnap.data() as Member).name || '').trim();
+      }
+    } else {
+      // Fallback nhẹ trong thời gian chuyển đổi trước khi chạy migrate members_private
+      try {
+        const legacySnap = await getDocs(
+          query(collection(db, 'members'), where('email', '==', actor.email))
+        );
+        const legacyMember = legacySnap.docs[0]?.data() as Member | undefined;
+        if (legacyMember) {
+          linkedMemberId = legacyMember.member_id || '';
+          linkedMemberName = legacyMember.name || '';
+        }
+      } catch {
+        // Ignore if legacy fallback fails
+      }
     }
+  }
+
+  if (isEditor) {
+    return {
+      email: actor.email,
+      name: editorDisplayName || actor.name || actor.email,
+      role: editorRole,
+      isEditor: true,
+      isClubMember: true,
+      linkedMemberId,
+    };
   }
 
   return {
@@ -499,6 +524,7 @@ async function verifyActorEditorRole(idToken: string): Promise<{
     name: linkedMemberName || actor.name || actor.email,
     role: 'MEMBER',
     isEditor: false,
+    isClubMember,
     linkedMemberId,
   };
 }
@@ -1011,6 +1037,7 @@ export const firebaseProvider: DataProvider = {
       return {
         authorized: true,
         isEditor: info.isEditor,
+        isClubMember: info.isClubMember,
         email: info.email,
         name: info.name,
         role: info.role,
@@ -1544,6 +1571,26 @@ export const firebaseProvider: DataProvider = {
     });
   },
 
+  async updateMonthlyBillChecklist(
+    idToken: string,
+    payload: UpdateMonthlyBillChecklistPayload
+  ): Promise<MonthlyBillData> {
+    return trackWrite('updateMonthlyBillChecklist', async () => {
+      try {
+        const actor = await assertEditorActor(idToken);
+        const [dataset, expectedRevision] = await Promise.all([
+          fetchScopedDataset({ activeMonth: payload.month }),
+          readCurrentDataRevision(),
+        ]);
+        const plan = planUpdateMonthlyBillChecklist(dataset, payload, actor.email);
+        await commitMutationPlanWithRevisionGuard(plan, actor.email, expectedRevision);
+        return plan.result;
+      } catch (err) {
+        mapFirebaseError(err);
+      }
+    });
+  },
+
   async upsertMember(idToken: string, payload: UpsertMemberPayload): Promise<{ member: Member }> {
     return trackWrite('upsertMember', async () => {
       try {
@@ -1697,3 +1744,252 @@ export const firebaseProvider: DataProvider = {
     );
   },
 };
+
+// ============================================================================
+// CLUB SECURITY HELPERS (WHITELIST + INVITE CODE)
+// ============================================================================
+
+function normalizeAllowedEmailRecord(raw: Record<string, unknown>, docId: string): AllowedEmailRecord {
+  const email = String(raw.email || docId || '').trim().toLowerCase();
+  const joinedRaw = String(raw.joined_via || 'ADMIN').toUpperCase();
+  const joined_via: AllowedEmailRecord['joined_via'] =
+    joinedRaw === 'INVITE_CODE' ? 'INVITE_CODE' : joinedRaw === 'SYNC' ? 'SYNC' : 'ADMIN';
+  return {
+    email,
+    name: String(raw.name || email.split('@')[0] || '').trim(),
+    is_active: raw.is_active !== false,
+    joined_via,
+    added_by: raw.added_by ? String(raw.added_by) : undefined,
+    added_at: String(raw.added_at || ''),
+  };
+}
+
+export async function redeemClubInviteCode(
+  idToken: string,
+  code: string
+): Promise<VerifyEditorResponse> {
+  try {
+    const actor = resolveCurrentActor(idToken);
+    const trimmedCode = String(code || '').trim();
+    if (!trimmedCode) {
+      throw new ApiClientError('BAD_REQUEST', 'Vui lòng nhập mã mời CLB.', 400);
+    }
+    const db = getFirebaseDb();
+    try {
+      await setDoc(doc(db, 'allowed_emails', actor.email), {
+        email: actor.email,
+        name: actor.name || actor.email.split('@')[0],
+        invite_code: trimmedCode,
+        joined_via: 'INVITE_CODE',
+        is_active: true,
+        added_at: nowIsoVN(),
+      });
+    } catch (err) {
+      const codeStr =
+        typeof err === 'object' && err && 'code' in err ? String((err as { code: unknown }).code) : '';
+      const msg = err instanceof Error ? err.message : '';
+      if (codeStr === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+        throw new ApiClientError(
+          'FORBIDDEN',
+          'Mã mời CLB không đúng hoặc đang bị tắt. Hãy hỏi Thủ quỹ / Admin mã mời mới nhất.',
+          403
+        );
+      }
+      throw err;
+    }
+    const info = await verifyActorEditorRole(idToken);
+    return {
+      authorized: true,
+      isEditor: info.isEditor,
+      isClubMember: info.isClubMember,
+      email: info.email,
+      name: info.name,
+      role: info.role,
+      linkedMemberId: info.linkedMemberId,
+    };
+  } catch (err) {
+    mapFirebaseError(err);
+  }
+}
+
+export async function fetchAllowedEmails(idToken: string): Promise<AllowedEmailRecord[]> {
+  try {
+    await assertEditorActor(idToken);
+    const db = getFirebaseDb();
+    const snap = await getDocs(collection(db, 'allowed_emails'));
+    return snap.docs
+      .map((d) => normalizeAllowedEmailRecord(d.data() as Record<string, unknown>, d.id))
+      .sort((a, b) => a.email.localeCompare(b.email));
+  } catch (err) {
+    mapFirebaseError(err);
+  }
+}
+
+export async function upsertAllowedEmail(
+  idToken: string,
+  payload: { email: string; name?: string; isActive?: boolean }
+): Promise<AllowedEmailRecord[]> {
+  return trackWrite('upsertAllowedEmail', async () => {
+    try {
+      const actor = await assertEditorActor(idToken);
+      const email = String(payload.email || '').trim().toLowerCase();
+      if (!email || !email.includes('@')) {
+        throw new ApiClientError('BAD_REQUEST', 'Email không hợp lệ.', 400);
+      }
+      const db = getFirebaseDb();
+      const ref = doc(db, 'allowed_emails', email);
+      const existing = await getDoc(ref);
+      const existingData = existing.exists()
+        ? (existing.data() as Record<string, unknown>)
+        : undefined;
+      await setDoc(ref, {
+        email,
+        name: String(payload.name ?? existingData?.name ?? email.split('@')[0]).trim(),
+        is_active: payload.isActive ?? true,
+        joined_via: existingData?.joined_via === 'INVITE_CODE' ? 'INVITE_CODE' : 'ADMIN',
+        added_by: actor.email,
+        added_at: String(existingData?.added_at || nowIsoVN()),
+      });
+      return fetchAllowedEmails(idToken);
+    } catch (err) {
+      mapFirebaseError(err);
+    }
+  });
+}
+
+export async function deleteAllowedEmail(
+  idToken: string,
+  email: string
+): Promise<AllowedEmailRecord[]> {
+  return trackWrite('deleteAllowedEmail', async () => {
+    try {
+      await assertEditorActor(idToken);
+      const cleanEmail = String(email || '').trim().toLowerCase();
+      if (!cleanEmail) {
+        throw new ApiClientError('BAD_REQUEST', 'Thiếu email cần xóa.', 400);
+      }
+      const db = getFirebaseDb();
+      await deleteDoc(doc(db, 'allowed_emails', cleanEmail));
+      return fetchAllowedEmails(idToken);
+    } catch (err) {
+      mapFirebaseError(err);
+    }
+  });
+}
+
+export async function syncAllowedEmailsFromMembersAndEditors(
+  idToken: string
+): Promise<{ added: number; total: number; list: AllowedEmailRecord[] }> {
+  return trackWrite('syncAllowedEmails', async () => {
+    try {
+      const actor = await assertEditorActor(idToken);
+      const db = getFirebaseDb();
+      const [editorsSnap, membersSnap, privSnap, existingSnap] = await Promise.all([
+        getDocs(collection(db, 'editors')),
+        getDocs(collection(db, 'members')),
+        getDocs(collection(db, 'members_private')).catch(() => null),
+        getDocs(collection(db, 'allowed_emails')),
+      ]);
+
+      const memberNameById = new Map<string, string>(
+        snapToDocs<Member>(membersSnap).map((m) => [m.member_id, m.name])
+      );
+      const existingEmails = new Set<string>(
+        existingSnap.docs.map((d) => String(d.data()?.email || d.id).trim().toLowerCase())
+      );
+
+      const candidates = new Map<string, string>();
+      for (const ed of snapToDocs<Editor>(editorsSnap)) {
+        const e = String(ed.email || '').trim().toLowerCase();
+        if (e && ed.is_active !== false) {
+          candidates.set(e, String(ed.name || e.split('@')[0]).trim());
+        }
+      }
+      if (privSnap) {
+        for (const priv of snapToDocs<MemberPrivateRecord>(privSnap)) {
+          const e = String(priv.email || '').trim().toLowerCase();
+          if (e && e.includes('@') && !candidates.has(e)) {
+            const name = memberNameById.get(priv.member_id) || e.split('@')[0];
+            candidates.set(e, name);
+          }
+        }
+      }
+      for (const m of snapToDocs<Member>(membersSnap)) {
+        const e = String(m.email || '').trim().toLowerCase();
+        if (e && e.includes('@') && !candidates.has(e)) {
+          candidates.set(e, String(m.name || e.split('@')[0]).trim());
+        }
+      }
+
+      const toAdd = Array.from(candidates.entries()).filter(([e]) => !existingEmails.has(e));
+      const now = nowIsoVN();
+      for (let i = 0; i < toAdd.length; i += BATCH_CHUNK_SIZE) {
+        const batch = writeBatch(db);
+        for (const [email, name] of toAdd.slice(i, i + BATCH_CHUNK_SIZE)) {
+          batch.set(doc(db, 'allowed_emails', email), {
+            email,
+            name,
+            is_active: true,
+            joined_via: 'SYNC',
+            added_by: actor.email,
+            added_at: now,
+          });
+        }
+        await batch.commit();
+      }
+
+      const list = await fetchAllowedEmails(idToken);
+      return { added: toAdd.length, total: list.length, list };
+    } catch (err) {
+      mapFirebaseError(err);
+    }
+  });
+}
+
+export async function fetchClubInviteConfig(idToken: string): Promise<ClubInviteConfig | null> {
+  try {
+    await assertEditorActor(idToken);
+    const db = getFirebaseDb();
+    const snap = await getDoc(doc(db, 'club_security', 'invite'));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Record<string, unknown>;
+    return {
+      code: String(data.code || ''),
+      enabled: data.enabled === true,
+      updated_at: String(data.updated_at || ''),
+      updated_by: String(data.updated_by || ''),
+    };
+  } catch (err) {
+    mapFirebaseError(err);
+  }
+}
+
+export async function saveClubInviteConfig(
+  idToken: string,
+  payload: { code: string; enabled: boolean }
+): Promise<ClubInviteConfig> {
+  return trackWrite('saveClubInviteConfig', async () => {
+    try {
+      const actor = await assertEditorActor(idToken);
+      const trimmedCode = String(payload.code || '').trim();
+      if (payload.enabled && trimmedCode.length < 4) {
+        throw new ApiClientError(
+          'BAD_REQUEST',
+          'Mã mời CLB phải có ít nhất 4 ký tự khi đang bật.',
+          400
+        );
+      }
+      const next: ClubInviteConfig = {
+        code: trimmedCode,
+        enabled: Boolean(payload.enabled),
+        updated_at: nowIsoVN(),
+        updated_by: actor.email,
+      };
+      const db = getFirebaseDb();
+      await setDoc(doc(db, 'club_security', 'invite'), next);
+      return next;
+    } catch (err) {
+      mapFirebaseError(err);
+    }
+  });
+}

@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowDownLeft,
@@ -9,6 +10,7 @@ import {
   ChevronUp,
   Copy,
   Info,
+  Link2,
   Loader2,
   QrCode,
   Scale,
@@ -67,9 +69,24 @@ export function CombinedReconciliationTab({
   onRefreshAll,
 }: CombinedReconciliationTabProps) {
   const { isEditor, idToken, myMemberId, setMyMemberId, handleApiError } = useAuth();
+  const navigate = useNavigate();
   const toast = useToast();
 
   const members = bootstrap?.members || [];
+  const activeCouples = useMemo(() => {
+    const byId = new Map(members.map((m) => [m.member_id, m]));
+    return members
+      .filter((m) => m.is_active && String(m.billing_payer_id || '').trim())
+      .map((m) => {
+        const payer = byId.get(String(m.billing_payer_id || '').trim());
+        return {
+          dependentId: m.member_id,
+          dependentName: m.name,
+          payerId: payer?.member_id || String(m.billing_payer_id),
+          payerName: payer?.name || String(m.billing_payer_id),
+        };
+      });
+  }, [members]);
   const treasurerMemberId =
     debts?.treasurerMemberId || bootstrap?.settings.treasurer_member_id || '';
   const treasurer = useMemo(
@@ -359,16 +376,18 @@ export function CombinedReconciliationTab({
 
   return (
     <div className="space-y-4">
-      {/* Giải thích cơ chế Cách A */}
-      <div className="rounded-2xl bg-sky-50/80 border border-sky-200 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-sky-900">
-        <Info className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
-        <p>
-          <strong>Đối soát cuối tháng qua Thủ quỹ ({result.treasurerName}):</strong> gộp 3 nguồn{' '}
-          <em>Cầu tháng</em> + <em>Vãng lai/Phát sinh</em> + <em>Ăn nhậu</em> thành 1 lần chuyển
-          khoản duy nhất cho mỗi người/cặp đôi. Tiền cầu lông tháng &amp; vãng lai vẫn giữ nguyên vào
-          Quỹ CLB.
+      {/* Tóm tắt gọn cơ chế Đối soát gộp */}
+      <details className="rounded-2xl bg-sky-50/80 border border-sky-200 px-3.5 py-2 text-xs text-sky-900">
+        <summary className="cursor-pointer font-semibold flex items-center gap-2 select-none">
+          <Info className="w-4 h-4 text-sky-600 shrink-0" />
+          <span>
+            Đối soát cuối tháng qua Thủ quỹ ({result.treasurerName}) — gộp [1] Cầu tháng + [2] Vãng lai/Phát sinh + [3] Ăn nhậu thành 1 QR duy nhất
+          </span>
+        </summary>
+        <p className="mt-1.5 pl-6 text-[11px] text-sky-800 leading-relaxed">
+          Gộp 3 nguồn nợ từ tab Công nợ: <strong>[1] Cầu tháng</strong> + <strong>[2] Vãng lai &amp; Phát sinh</strong> + <strong>[3] Ăn nhậu</strong> → ra đúng 1 con số thực chuyển cuối cùng cho từng người (hoặc cặp đôi được ghép). Tiền cầu vẫn giữ nguyên vào Quỹ CLB; phần nhậu tự bù trừ qua Thủ quỹ.
         </p>
-      </div>
+      </details>
 
       {/* Bộ lọc & nút thao tác */}
       <div className="bg-white rounded-2xl border border-slate-200 p-3 space-y-2.5 shadow-xs">
@@ -471,6 +490,40 @@ export function CombinedReconciliationTab({
             )}
           </div>
         </div>
+
+        {/* Trạng thái & lối tắt cấu hình Gộp cặp đôi (1 người trả hộ cặp đôi) */}
+        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap text-[11px]">
+          <div className="flex items-center gap-1.5 flex-wrap text-slate-600">
+            <Link2 className="w-3.5 h-3.5 text-violet-600 shrink-0" />
+            {activeCouples.length === 0 ? (
+              <span>
+                Chưa ghép cặp đôi nào (1 người trả hộ 2 người).{' '}
+                {!isEditor && 'Nhờ Thủ quỹ/Editor thiết lập trong Cài đặt → Thành viên.'}
+              </span>
+            ) : (
+              <>
+                <span className="font-semibold text-slate-700">Cặp đôi đã ghép:</span>
+                {activeCouples.map((c) => (
+                  <span
+                    key={c.dependentId}
+                    className="px-2 py-0.5 rounded-full bg-violet-50 border border-violet-200 text-violet-800 font-semibold"
+                  >
+                    {c.payerName} + {c.dependentName}
+                  </span>
+                ))}
+              </>
+            )}
+          </div>
+          {isEditor && (
+            <button
+              type="button"
+              onClick={() => navigate('/settings?tab=members&focus=couples')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 font-bold cursor-pointer shrink-0"
+            >
+              <span>{activeCouples.length === 0 ? 'Thiết lập cặp đôi →' : 'Sửa cặp đôi'}</span>
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Cảnh báo lọc 1 tháng khi có nhậu chéo tháng */}
@@ -532,6 +585,8 @@ export function CombinedReconciliationTab({
           <p className="text-[11px] text-slate-500 mt-0.5">
             Cầu tháng {formatVND(result.summary.totalCol1Monthly)} + VL{' '}
             {formatVND(result.summary.totalCol2Guest)}
+            {result.summary.totalCol2ClubShuttle > 0 &&
+              ` + Cầu Quỹ nhóm ${formatVND(result.summary.totalCol2ClubShuttle)}`}
           </p>
         </div>
       </div>

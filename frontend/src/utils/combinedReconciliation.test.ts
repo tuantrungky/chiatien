@@ -392,4 +392,254 @@ describe('combinedReconciliation', () => {
     expect(zalo).toContain('99998888');
     expect(zalo).toContain('https://clb.example.com');
   });
+
+  it('Hưng Phú AD_HOC + CLUB_FUND: Chung ứng 110k sân + 75k cầu quỹ (5 người = 37k/người) -> Chung nhận +73k, Quỹ CLB nhận +75k', () => {
+    const hungPhuSession: Session = {
+      session_id: 'SES_HP',
+      date: '2026-11-30',
+      type: 'BADMINTON',
+      billing_mode: 'AD_HOC',
+      title: 'Đánh lẻ Hưng Phú',
+      total_amount: 185000,
+      guest_fee: 0,
+      payer_id: 'MEM_CHUNG',
+      per_person_amount: 37000,
+      attendee_count: 5,
+      receipt_drive_id: '',
+      receipt_url: '',
+      receipt_summary: '',
+      note: '',
+      court_amount: 110000,
+      shuttle_qty: 3,
+      shuttle_amount: 75000,
+      other_amount: 0,
+      cost_detail: JSON.stringify({ shuttleSource: 'CLUB_FUND' }),
+      venue_type: '',
+      plan_id: '',
+      created_by: 'ed@test.com',
+      created_at: '2026-11-30T20:00:00+07:00',
+      updated_at: '2026-11-30T20:00:00+07:00',
+    };
+    const otherIds = ['MEM_T', 'MEM_VU', 'MEM_HA', 'MEM_KHACH'];
+    const debtsHP: SeparatedDebtsData = {
+      treasurerMemberId: 'MEM_T',
+      badminton: {
+        treasurerMemberId: 'MEM_T',
+        treasurerBank: debts.badminton.treasurerBank,
+        monthlyDues: [],
+        guestDues: [],
+        adhocDues: otherIds.map((id, idx) => ({
+          attendance_id: `ATT_HP_${idx}`,
+          session_id: 'SES_HP',
+          session_date: '2026-11-30',
+          session_title: 'Đánh lẻ Hưng Phú',
+          member_id: id,
+          member_name: members.find((m) => m.member_id === id)?.name || id,
+          member_type_snapshot: id === 'MEM_KHACH' ? 'GUEST' : 'MAIN',
+          creditor_id: 'MEM_CHUNG',
+          creditor_name: 'Chung',
+          creditorBank: null,
+          amount: 37000,
+          transferContent: `HP_${idx}`,
+          vietQrUrl: null,
+        })),
+        totalMonthlyUnpaid: 0,
+        totalGuestUnpaid: 0,
+        totalAdhocUnpaid: 148000,
+        totalOutstanding: 148000,
+      },
+      drinking: {
+        netBalances: [],
+        simplifiedTransfers: [],
+        unpaidAttendances: [],
+        recentSettlements: [],
+        unreconciledSettlements: [],
+        totalOutstanding: 0,
+      },
+    };
+
+    const res = buildCombinedReconciliation({
+      debts: debtsHP,
+      members,
+      sessions: [hungPhuSession],
+      treasurerMemberId: 'MEM_T',
+      filterMonth: '2026-11',
+      groupByCouple: false,
+    });
+
+    const chungRow = res.rows.find((r) => r.payerMemberId === 'MEM_CHUNG')!;
+    // Chung bỏ 110k sân - 37k suất mình = chỉ nhận lại 73k (không phải 148k!)
+    expect(chungRow.col2Adhoc).toBe(-73000);
+    expect(chungRow.netTotal).toBe(-73000);
+    // 75k tiền cầu Quỹ nhóm chảy về Quỹ CLB
+    expect(res.summary.totalCol2ClubShuttle).toBe(75000);
+    expect(res.summary.netClubFundInflow).toBe(75000);
+    expect(
+      res.summary.totalCollectFromMembers -
+        res.summary.totalRefundToMembers +
+        res.summary.treasurerSelfNet
+    ).toBe(75000);
+  });
+
+  it('Sân miễn phí 0đ + cầu Quỹ nhóm 250k: chủ nợ là Thủ quỹ -> toàn bộ tiền chảy về Quỹ CLB', () => {
+    const freeCourtSession: Session = {
+      session_id: 'SES_FREE',
+      date: '2026-11-29',
+      type: 'BADMINTON',
+      billing_mode: 'AD_HOC',
+      title: 'Đánh lẻ sân miễn phí 29/11',
+      total_amount: 250000,
+      guest_fee: 0,
+      payer_id: 'MEM_T',
+      per_person_amount: 28000,
+      attendee_count: 5,
+      receipt_drive_id: '',
+      receipt_url: '',
+      receipt_summary: '',
+      note: '',
+      court_amount: 0,
+      shuttle_qty: 10,
+      shuttle_amount: 250000,
+      other_amount: 0,
+      cost_detail: JSON.stringify({ shuttleSource: 'CLUB_FUND' }),
+      venue_type: '',
+      plan_id: '',
+      created_by: 'ed@test.com',
+      created_at: '2026-11-29T20:00:00+07:00',
+      updated_at: '2026-11-29T20:00:00+07:00',
+    };
+    const allIds = ['MEM_T', 'MEM_VU', 'MEM_HA', 'MEM_CHUNG', 'MEM_KHACH'];
+    const debtsFree: SeparatedDebtsData = {
+      treasurerMemberId: 'MEM_T',
+      badminton: {
+        treasurerMemberId: 'MEM_T',
+        treasurerBank: debts.badminton.treasurerBank,
+        monthlyDues: [],
+        guestDues: [],
+        adhocDues: allIds.map((id, idx) => ({
+          attendance_id: `ATT_F_${idx}`,
+          session_id: 'SES_FREE',
+          session_date: '2026-11-29',
+          session_title: 'Đánh lẻ sân miễn phí 29/11',
+          member_id: id,
+          member_name: members.find((m) => m.member_id === id)?.name || id,
+          member_type_snapshot: id === 'MEM_KHACH' ? 'GUEST' : 'MAIN',
+          creditor_id: 'MEM_T',
+          creditor_name: 'Thảo',
+          creditorBank: debts.badminton.treasurerBank,
+          amount: 28000,
+          transferContent: `FREE_${idx}`,
+          vietQrUrl: null,
+        })),
+        totalMonthlyUnpaid: 0,
+        totalGuestUnpaid: 0,
+        totalAdhocUnpaid: 140000,
+        totalOutstanding: 140000,
+      },
+      drinking: {
+        netBalances: [],
+        simplifiedTransfers: [],
+        unpaidAttendances: [],
+        recentSettlements: [],
+        unreconciledSettlements: [],
+        totalOutstanding: 0,
+      },
+    };
+
+    const res = buildCombinedReconciliation({
+      debts: debtsFree,
+      members,
+      sessions: [freeCourtSession],
+      treasurerMemberId: 'MEM_T',
+      filterMonth: '2026-11',
+      groupByCouple: false,
+    });
+
+    // Toàn bộ 5 người (gồm cả Thủ quỹ Thảo) đóng 28k * 5 = 140k cho Quỹ CLB
+    expect(res.summary.totalCol2ClubShuttle).toBe(140000);
+    expect(res.summary.netClubFundInflow).toBe(140000);
+    expect(res.summary.totalCollectFromMembers + res.summary.treasurerSelfNet).toBe(140000);
+  });
+
+  it('Chính sách #4: phần tiền lẻ làm tròn ceil trả cho người đứng ra thanh toán hộ', () => {
+    // 100k sân (Chung trả) + 75k cầu Kho CLB = 175k / 4 người = 43.750đ -> làm tròn lên 44.000đ/người (dư lẻ +1k)
+    const roundedSession: Session = {
+      session_id: 'SES_RND',
+      date: '2026-11-28',
+      type: 'BADMINTON',
+      billing_mode: 'AD_HOC',
+      title: 'Đánh lẻ làm tròn ceil',
+      total_amount: 175000,
+      guest_fee: 0,
+      payer_id: 'MEM_CHUNG',
+      per_person_amount: 44000,
+      attendee_count: 4,
+      receipt_drive_id: '',
+      receipt_url: '',
+      receipt_summary: '',
+      note: '',
+      court_amount: 100000,
+      shuttle_qty: 3,
+      shuttle_amount: 75000,
+      other_amount: 0,
+      cost_detail: JSON.stringify({ shuttleSource: 'CLUB_FUND' }),
+      venue_type: '',
+      plan_id: '',
+      created_by: 'ed@test.com',
+      created_at: '2026-11-28T20:00:00+07:00',
+      updated_at: '2026-11-28T20:00:00+07:00',
+    };
+    const debtors = ['MEM_T', 'MEM_VU', 'MEM_HA'];
+    const debtsRnd: SeparatedDebtsData = {
+      treasurerMemberId: 'MEM_T',
+      badminton: {
+        treasurerMemberId: 'MEM_T',
+        treasurerBank: debts.badminton.treasurerBank,
+        monthlyDues: [],
+        guestDues: [],
+        adhocDues: debtors.map((id, idx) => ({
+          attendance_id: `ATT_R_${idx}`,
+          session_id: 'SES_RND',
+          session_date: '2026-11-28',
+          session_title: 'Đánh lẻ làm tròn ceil',
+          member_id: id,
+          member_name: members.find((m) => m.member_id === id)?.name || id,
+          member_type_snapshot: 'MAIN',
+          creditor_id: 'MEM_CHUNG',
+          creditor_name: 'Chung',
+          creditorBank: null,
+          amount: 44000,
+          transferContent: `RND_${idx}`,
+          vietQrUrl: null,
+        })),
+        totalMonthlyUnpaid: 0,
+        totalGuestUnpaid: 0,
+        totalAdhocUnpaid: 132000,
+        totalOutstanding: 132000,
+      },
+      drinking: {
+        netBalances: [],
+        simplifiedTransfers: [],
+        unpaidAttendances: [],
+        recentSettlements: [],
+        unreconciledSettlements: [],
+        totalOutstanding: 0,
+      },
+    };
+
+    const res = buildCombinedReconciliation({
+      debts: debtsRnd,
+      members,
+      sessions: [roundedSession],
+      treasurerMemberId: 'MEM_T',
+      filterMonth: '2026-11',
+      groupByCouple: false,
+    });
+
+    const chungRow = res.rows.find((r) => r.payerMemberId === 'MEM_CHUNG')!;
+    // Chung bỏ 100k - suất 44k = 56k + 1k làm tròn = 57k nhận lại; Quỹ CLB giữ đúng 75k
+    expect(chungRow.col2Adhoc).toBe(-57000);
+    expect(res.summary.totalCol2ClubShuttle).toBe(75000);
+    expect(res.summary.netClubFundInflow).toBe(75000);
+  });
 });

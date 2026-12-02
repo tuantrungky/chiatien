@@ -1,30 +1,44 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowDownToLine,
   ArrowUpCircle,
   ArrowUpFromLine,
   Check,
+  Copy,
   Database,
   Edit3,
+  Eye,
   EyeOff,
+  KeyRound,
+  Link2,
   Loader2,
   Plus,
   RefreshCw,
   Save,
+  Search,
   Settings as SettingsIcon,
   Shield,
+  ShieldCheck,
   Trash2,
+  Unlink,
   UserCheck,
   Users,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import {
+  deleteAllowedEmail,
+  fetchAllowedEmails,
+  fetchClubInviteConfig,
   fetchEditors,
   fetchMembersPrivate,
   manageEditors,
+  saveClubInviteConfig,
+  syncAllowedEmailsFromMembersAndEditors,
   updateSettings,
+  upsertAllowedEmail,
   upsertMember,
   type DbProviderMode,
 } from '../services/api';
@@ -41,7 +55,7 @@ import {
   pullSheetToFirebase,
   pushFirebaseToSheet,
 } from '../services/sync/manualSync';
-import type { Editor, EditorRole, Member, SettingsMap } from '../types';
+import type { AllowedEmailRecord, Editor, EditorRole, Member, SettingsMap } from '../types';
 import { VIETQR_BANKS } from '../utils/banks';
 
 interface SettingsPageProps {
@@ -52,8 +66,27 @@ interface SettingsPageProps {
 
 export function SettingsPage({ members, settings, onRefreshAll }: SettingsPageProps) {
   const { idToken, editor, isAdmin, getFreshIdToken, handleApiError } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
   const toast = useToast();
-  const [subTab, setSubTab] = useState<'MEMBERS' | 'SETTINGS' | 'EDITORS' | 'DATABASE'>('MEMBERS');
+  const [subTab, setSubTab] = useState<'MEMBERS' | 'SETTINGS' | 'EDITORS' | 'DATABASE'>(() => {
+    const t = searchParams.get('tab');
+    if (t === 'settings') return 'SETTINGS';
+    if (t === 'editors') return 'EDITORS';
+    if (t === 'database') return 'DATABASE';
+    return 'MEMBERS';
+  });
+  const [memberSearch, setMemberSearch] = useState('');
+  const [memberFilter, setMemberFilter] = useState<'ALL' | 'MAIN' | 'GUEST' | 'COUPLE'>('ALL');
+  const [pairDependentId, setPairDependentId] = useState('');
+  const [pairPayerId, setPairPayerId] = useState('');
+
+  useEffect(() => {
+    const t = searchParams.get('tab');
+    if (t === 'members') setSubTab('MEMBERS');
+    else if (t === 'settings') setSubTab('SETTINGS');
+    else if (t === 'editors') setSubTab('EDITORS');
+    else if (t === 'database' && isAdmin) setSubTab('DATABASE');
+  }, [searchParams, isAdmin]);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -141,24 +174,37 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
   const [guestFee, setGuestFee] = useState(String(settings.guest_fee));
   const [courtPrice, setCourtPrice] = useState(String(settings.court_price_per_hour || 0));
   const [shuttlePrice, setShuttlePrice] = useState(String(settings.shuttle_price || 0));
+  const [shuttlesPerTube, setShuttlesPerTube] = useState(
+    String(settings.shuttles_per_tube === 10 ? 10 : 12)
+  );
   const [defaultCourts, setDefaultCourts] = useState(String(settings.default_court_count || 2));
   const [defaultHours, setDefaultHours] = useState(String(settings.default_play_hours || 1.5));
   const [roundingUnit, setRoundingUnit] = useState(String(settings.rounding_unit));
   const [transferPrefix, setTransferPrefix] = useState(settings.transfer_prefix);
   const [driveFolderId, setDriveFolderId] = useState(settings.drive_folder_id);
 
-  // Editors state
+  // Editors & Club Security state
   const [editorsList, setEditorsList] = useState<Editor[]>([]);
   const [loadingEditors, setLoadingEditors] = useState(false);
   const [newEdEmail, setNewEdEmail] = useState('');
   const [newEdName, setNewEdName] = useState('');
   const [newEdRole, setNewEdRole] = useState<EditorRole>('EDITOR');
 
+  const [allowedEmailsList, setAllowedEmailsList] = useState<AllowedEmailRecord[]>([]);
+  const [loadingSecurity, setLoadingSecurity] = useState(false);
+  const [newAllowEmail, setNewAllowEmail] = useState('');
+  const [newAllowName, setNewAllowName] = useState('');
+  const [inviteCodeInput, setInviteCodeInput] = useState('');
+  const [inviteEnabled, setInviteEnabled] = useState(false);
+  const [showInviteCode, setShowInviteCode] = useState(false);
+  const [inviteUpdatedInfo, setInviteUpdatedInfo] = useState('');
+
   useEffect(() => {
     setClubName(settings.club_name);
     setGuestFee(String(settings.guest_fee));
     setCourtPrice(String(settings.court_price_per_hour || 0));
     setShuttlePrice(String(settings.shuttle_price || 0));
+    setShuttlesPerTube(String(settings.shuttles_per_tube === 10 ? 10 : 12));
     setDefaultCourts(String(settings.default_court_count || 2));
     setDefaultHours(String(settings.default_play_hours || 1.5));
     setRoundingUnit(String(settings.rounding_unit));
@@ -179,11 +225,35 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
     }
   }, [idToken, handleApiError]);
 
+  const loadClubSecurity = useCallback(async () => {
+    if (!idToken || capabilities.active === 'gas') return;
+    setLoadingSecurity(true);
+    try {
+      const [list, inviteCfg] = await Promise.all([
+        fetchAllowedEmails(idToken),
+        fetchClubInviteConfig(idToken),
+      ]);
+      setAllowedEmailsList(list);
+      setInviteCodeInput(inviteCfg?.code || '');
+      setInviteEnabled(Boolean(inviteCfg?.enabled));
+      setInviteUpdatedInfo(
+        inviteCfg?.updated_by
+          ? `Cập nhật bởi ${inviteCfg.updated_by}`
+          : ''
+      );
+    } catch {
+      // Allow screen to continue gracefully if Firestore rules haven't been published yet
+    } finally {
+      setLoadingSecurity(false);
+    }
+  }, [idToken, capabilities.active]);
+
   useEffect(() => {
     if (subTab === 'EDITORS') {
       void loadEditors();
+      void loadClubSecurity();
     }
-  }, [subTab, loadEditors]);
+  }, [subTab, loadEditors, loadClubSecurity]);
 
   const openNewMemberForm = () => {
     setEditingMemberId(null);
@@ -317,6 +387,127 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
     }
   };
 
+  const pairedCouples = useMemo(
+    () =>
+      members
+        .filter((m) => Boolean(String(m.billing_payer_id || '').trim()))
+        .map((m) => ({
+          dependent: m,
+          payer: membersById.get(String(m.billing_payer_id || '').trim()),
+        })),
+    [members, membersById]
+  );
+
+  const eligibleToBeDependent = useMemo(
+    () =>
+      members
+        .filter(
+          (m) =>
+            m.is_active &&
+            (dependentsByPayer.get(m.member_id)?.length || 0) === 0
+        )
+        .sort((a, b) => a.name.localeCompare(b.name, 'vi')),
+    [members, dependentsByPayer]
+  );
+
+  const eligibleQuickPayers = useMemo(
+    () =>
+      members
+        .filter(
+          (m) =>
+            m.is_active &&
+            m.member_id !== pairDependentId &&
+            !String(m.billing_payer_id || '').trim()
+        )
+        .sort((a, b) => a.name.localeCompare(b.name, 'vi')),
+    [members, pairDependentId]
+  );
+
+  const filteredMembers = useMemo(() => {
+    const q = memberSearch.trim().toLowerCase();
+    return members.filter((m) => {
+      if (memberFilter === 'MAIN' && m.type !== 'MAIN') return false;
+      if (memberFilter === 'GUEST' && m.type !== 'GUEST') return false;
+      if (
+        memberFilter === 'COUPLE' &&
+        !String(m.billing_payer_id || '').trim() &&
+        (dependentsByPayer.get(m.member_id)?.length || 0) === 0
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      const priv = privateByMemberId[m.member_id];
+      const hay = `${m.name} ${m.aliases} ${priv?.phone ?? m.phone ?? ''} ${priv?.email ?? m.email ?? ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [members, memberSearch, memberFilter, dependentsByPayer, privateByMemberId]);
+
+  const handleQuickPairCouple = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!idToken || busy) return;
+    if (!pairDependentId || !pairPayerId || pairDependentId === pairPayerId) {
+      toast.error('Vui lòng chọn 2 thành viên khác nhau để ghép cặp đôi.');
+      return;
+    }
+    const target = membersById.get(pairDependentId);
+    const payer = membersById.get(pairPayerId);
+    if (!target || !payer) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const priv = privateByMemberId[target.member_id];
+      await upsertMember(idToken, {
+        memberId: target.member_id,
+        name: target.name,
+        aliases: target.aliases,
+        type: target.type,
+        phone: priv?.phone ?? target.phone ?? '',
+        bankBin: target.bank_bin,
+        bankName: target.bank_name,
+        accountNo: target.account_no,
+        accountName: target.account_name,
+        billingPayerId: payer.member_id,
+        isActive: target.is_active,
+      });
+      setPairDependentId('');
+      setPairPayerId('');
+      toast.success(`Đã ghép cặp đôi: ${payer.name} đóng gộp cho ${target.name}.`);
+      await onRefreshAll();
+    } catch (err) {
+      setErrorMsg(handleApiError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQuickUnpairCouple = async (dependent: Member) => {
+    if (!idToken || busy) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const priv = privateByMemberId[dependent.member_id];
+      await upsertMember(idToken, {
+        memberId: dependent.member_id,
+        name: dependent.name,
+        aliases: dependent.aliases,
+        type: dependent.type,
+        phone: priv?.phone ?? dependent.phone ?? '',
+        bankBin: dependent.bank_bin,
+        bankName: dependent.bank_name,
+        accountNo: dependent.account_no,
+        accountName: dependent.account_name,
+        billingPayerId: '',
+        isActive: dependent.is_active,
+      });
+      toast.success(`Đã gỡ ghép cặp đôi cho ${dependent.name}.`);
+      await onRefreshAll();
+    } catch (err) {
+      setErrorMsg(handleApiError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!idToken || busy) return;
@@ -330,6 +521,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
           guest_fee: Number(guestFee) || 50000,
           court_price_per_hour: Number(courtPrice) || 0,
           shuttle_price: Number(shuttlePrice) || 0,
+          shuttles_per_tube: Number(shuttlesPerTube) === 10 ? 10 : 12,
           default_court_count: Number(defaultCourts) || 2,
           default_play_hours: Number(defaultHours) || 1.5,
           rounding_unit: Number(roundingUnit) || 1000,
@@ -384,6 +576,136 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
       });
       setEditorsList(updated);
       toast.success(`Đã xóa Editor ${targetEmail}.`);
+    } catch (err) {
+      setErrorMsg(handleApiError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveInviteConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const token = (await getFreshIdToken()) || idToken;
+    if (!token || busy) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const saved = await saveClubInviteConfig(token, {
+        code: inviteCodeInput,
+        enabled: inviteEnabled,
+      });
+      setInviteCodeInput(saved.code);
+      setInviteEnabled(saved.enabled);
+      setInviteUpdatedInfo(`Cập nhật bởi ${saved.updated_by}`);
+      const msg = saved.enabled
+        ? `Đã bật & lưu Mã mời CLB (${saved.code}).`
+        : 'Đã tắt chế độ tự gia nhập bằng Mã mời CLB.';
+      setSuccessMsg(msg);
+      toast.success(msg);
+    } catch (err) {
+      setErrorMsg(handleApiError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCopyInviteCode = async () => {
+    if (!inviteCodeInput.trim()) return;
+    try {
+      await navigator.clipboard.writeText(inviteCodeInput.trim());
+      toast.success('Đã copy Mã mời CLB!');
+    } catch {
+      toast.info(`Mã mời CLB: ${inviteCodeInput.trim()}`);
+    }
+  };
+
+  const handleGenerateRandomInvite = () => {
+    const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
+    setInviteCodeInput(`CLB-${suffix}`);
+    setInviteEnabled(true);
+    setShowInviteCode(true);
+  };
+
+  const handleAddAllowedEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const token = (await getFreshIdToken()) || idToken;
+    if (!token || busy) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const updated = await upsertAllowedEmail(token, {
+        email: newAllowEmail,
+        name: newAllowName,
+        isActive: true,
+      });
+      setAllowedEmailsList(updated);
+      setNewAllowEmail('');
+      setNewAllowName('');
+      setSuccessMsg('Đã thêm email vào danh sách được xem App.');
+      toast.success('Đã thêm email vào Whitelist.');
+    } catch (err) {
+      setErrorMsg(handleApiError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleAllowedEmail = async (row: AllowedEmailRecord) => {
+    const token = (await getFreshIdToken()) || idToken;
+    if (!token || busy) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const updated = await upsertAllowedEmail(token, {
+        email: row.email,
+        name: row.name,
+        isActive: !row.is_active,
+      });
+      setAllowedEmailsList(updated);
+      toast.success(
+        row.is_active ? `Đã tạm khóa ${row.email}.` : `Đã mở lại quyền xem cho ${row.email}.`
+      );
+    } catch (err) {
+      setErrorMsg(handleApiError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteAllowedEmail = async (email: string) => {
+    const token = (await getFreshIdToken()) || idToken;
+    if (!token || busy) return;
+    if (!window.confirm(`Xóa ${email} khỏi danh sách được xem App?`)) return;
+    setBusy(true);
+    setErrorMsg(null);
+    try {
+      const updated = await deleteAllowedEmail(token, email);
+      setAllowedEmailsList(updated);
+      toast.success(`Đã xóa ${email} khỏi Whitelist.`);
+    } catch (err) {
+      setErrorMsg(handleApiError(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSyncAllowedEmails = async () => {
+    const token = (await getFreshIdToken()) || idToken;
+    if (!token || busy) return;
+    setBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await syncAllowedEmailsFromMembersAndEditors(token);
+      setAllowedEmailsList(res.list);
+      const msg =
+        res.added > 0
+          ? `Đã đồng bộ thêm ${res.added} email mới vào Whitelist (tổng ${res.total} email).`
+          : `Whitelist đã đầy đủ toàn bộ ${res.total} email từ Thành viên & Editor.`;
+      setSuccessMsg(msg);
+      toast.success(msg);
     } catch (err) {
       setErrorMsg(handleApiError(err));
     } finally {
@@ -522,7 +844,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
         {[
           { id: 'MEMBERS' as const, label: 'Thành viên', icon: Users },
           { id: 'SETTINGS' as const, label: 'Đơn giá & Cài đặt', icon: SettingsIcon },
-          { id: 'EDITORS' as const, label: 'Quyền Editor', icon: Shield },
+          { id: 'EDITORS' as const, label: 'Quyền & Bảo mật', icon: Shield },
           ...(isAdmin
             ? [{ id: 'DATABASE' as const, label: 'Database & Sync', icon: Database }]
             : []),
@@ -535,6 +857,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
               type="button"
               onClick={() => {
                 setSubTab(t.id);
+                setSearchParams({ tab: t.id.toLowerCase() }, { replace: true });
                 setErrorMsg(null);
                 setSuccessMsg(null);
               }}
@@ -566,9 +889,112 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
       {/* TAB 1: THÀNH VIÊN */}
       {subTab === 'MEMBERS' && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
+          {/* Card riêng hướng dẫn & thao tác nhanh Gộp cặp đôi */}
+          <div
+            className={`rounded-2xl border p-3.5 space-y-3 shadow-xs ${
+              searchParams.get('focus') === 'couples'
+                ? 'bg-violet-50/70 border-violet-300'
+                : 'bg-white border-violet-200/80'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-8 rounded-xl bg-violet-100 text-violet-700 flex items-center justify-center shrink-0">
+                  <Link2 className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-xs sm:text-sm font-bold text-slate-900">
+                    Ghép cặp đôi thanh toán gộp (1 người trả cho 2 người)
+                  </h3>
+                  <p className="text-[11px] text-slate-600">
+                    Khi bật <strong>Gộp cặp đôi</strong> tại <em>Công nợ → Đối soát (1+2+3)</em>, 2
+                    người ghép cặp tự động gộp thành 1 dòng tổng &amp; 1 mã VietQR duy nhất.
+                  </p>
+                </div>
+              </div>
+              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 shrink-0">
+                {pairedCouples.length} cặp đã ghép
+              </span>
+            </div>
+
+            {pairedCouples.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {pairedCouples.map(({ dependent, payer }) => (
+                  <div
+                    key={dependent.member_id}
+                    className="inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-xl bg-violet-50 border border-violet-200 text-xs text-violet-900"
+                  >
+                    <span>
+                      <strong>{payer?.name || dependent.billing_payer_id}</strong> đóng gộp cho{' '}
+                      <strong>{dependent.name}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleQuickUnpairCouple(dependent)}
+                      className="p-1 rounded-lg hover:bg-violet-200/70 text-violet-700 cursor-pointer disabled:opacity-50"
+                      title={`Gỡ ghép cặp ${dependent.name}`}
+                      aria-label={`Gỡ ghép cặp ${dependent.name}`}
+                    >
+                      <Unlink className="w-3 h-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <form
+              onSubmit={handleQuickPairCouple}
+              className="grid grid-cols-1 sm:grid-cols-[1fr_1fr_auto] gap-2 items-end pt-1"
+            >
+              <div>
+                <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                  1. Người được gộp (vd: Vợ/bạn)
+                </label>
+                <select
+                  value={pairDependentId}
+                  onChange={(e) => setPairDependentId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                >
+                  <option value="">-- Chọn người được gộp --</option>
+                  {eligibleToBeDependent.map((m) => (
+                    <option key={m.member_id} value={m.member_id}>
+                      {m.name} ({m.type === 'MAIN' ? 'Chính' : 'Vãng lai'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-semibold text-slate-600 mb-0.5">
+                  2. Người đóng chính (nhận chung 1 QR)
+                </label>
+                <select
+                  value={pairPayerId}
+                  onChange={(e) => setPairPayerId(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                >
+                  <option value="">-- Chọn người trả tiền chính --</option>
+                  {eligibleQuickPayers.map((m) => (
+                    <option key={m.member_id} value={m.member_id}>
+                      {m.name} ({m.type === 'MAIN' ? 'Chính' : 'Vãng lai'})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={busy || !pairDependentId || !pairPayerId}
+                className="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>Ghép cặp đôi</span>
+              </button>
+            </form>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <p className="text-xs text-slate-500">
-              Tổng cộng <span className="font-bold text-slate-800">{members.length}</span> thành viên
+              Hiển thị <span className="font-bold text-slate-800">{filteredMembers.length}</span>/{members.length} thành viên
             </p>
             <button
               type="button"
@@ -578,6 +1004,43 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
               <Plus className="w-4 h-4" />
               <span>Thêm thành viên</span>
             </button>
+          </div>
+
+          {/* Tìm kiếm & Lọc thành viên */}
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={memberSearch}
+                onChange={(e) => setMemberSearch(e.target.value)}
+                placeholder="Tìm theo tên, biệt danh, SĐT hoặc email..."
+                className="w-full rounded-xl border border-slate-200 bg-white pl-8 pr-3 py-1.5 text-xs"
+              />
+            </div>
+            <div className="flex items-center gap-1 flex-wrap">
+              {(
+                [
+                  { id: 'ALL' as const, label: 'Tất cả' },
+                  { id: 'MAIN' as const, label: 'Chính' },
+                  { id: 'GUEST' as const, label: 'Vãng lai' },
+                  { id: 'COUPLE' as const, label: 'Cặp đôi' },
+                ]
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setMemberFilter(f.id)}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition cursor-pointer ${
+                    memberFilter === f.id
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {showMemberForm && (
@@ -746,7 +1209,12 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
           )}
 
           <div className="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100 shadow-xs overflow-hidden">
-            {members.map((m) => {
+            {filteredMembers.length === 0 ? (
+              <p className="p-6 text-center text-xs text-slate-500">
+                Không có thành viên nào khớp từ khóa hoặc bộ lọc hiện tại.
+              </p>
+            ) : (
+              filteredMembers.map((m) => {
               const isTreasurer = m.member_id === settings.treasurer_member_id;
               const priv = privateByMemberId[m.member_id];
               const displayPhone = priv?.phone ?? m.phone ?? '';
@@ -833,7 +1301,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
                   </div>
                 </div>
               );
-            })}
+            }))}
           </div>
         </div>
       )}
@@ -842,135 +1310,162 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
       {subTab === 'SETTINGS' && (
         <form
           onSubmit={handleSaveSettings}
-          className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3.5 shadow-xs"
+          className="bg-white rounded-2xl border border-slate-200 p-4 space-y-4 shadow-xs"
         >
           <h3 className="text-sm font-bold text-slate-900">Đơn giá Cầu lông &amp; Cấu hình CLB</h3>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {/* Nhóm 1: Thông tin CLB & Nội dung VietQR */}
+          <div className="rounded-xl bg-slate-50/70 border border-slate-200 p-3.5 space-y-3">
+            <p className="text-xs font-bold text-slate-800">1. Thông tin CLB &amp; Nội dung VietQR</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Tên câu lạc bộ</label>
+                <input
+                  type="text"
+                  value={clubName}
+                  onChange={(e) => setClubName(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Tiền tố nội dung VietQR
+                </label>
+                <input
+                  type="text"
+                  value={transferPrefix}
+                  onChange={(e) => setTransferPrefix(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Nhóm 2: Đơn giá Sân, Phí & Quy ước Cầu */}
+          <div className="rounded-xl bg-slate-50/70 border border-slate-200 p-3.5 space-y-3">
+            <p className="text-xs font-bold text-slate-800">
+              2. Đơn giá Sân, Phí &amp; Quy ước Cầu (10 / 12 cái/ống)
+            </p>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Giá sân / giờ (đ)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={5000}
+                  value={courtPrice}
+                  onChange={(e) => setCourtPrice(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Giá 1 quả cầu (đ)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1000}
+                  value={shuttlePrice}
+                  onChange={(e) => setShuttlePrice(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Số sân mặc định
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={defaultCourts}
+                  onChange={(e) => setDefaultCourts(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Số giờ mặc định
+                </label>
+                <input
+                  type="number"
+                  min={0.5}
+                  step={0.5}
+                  value={defaultHours}
+                  onChange={(e) => setDefaultHours(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Số cái cầu / 1 ống
+                </label>
+                <select
+                  value={shuttlesPerTube}
+                  onChange={(e) => setShuttlesPerTube(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold"
+                >
+                  <option value="12">12 cái / ống (chuẩn)</option>
+                  <option value="10">10 cái / ống</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Phí vãng lai mặc định (VND)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={5000}
+                  value={guestFee}
+                  onChange={(e) => setGuestFee(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  Làm tròn chia tiền (VND)
+                </label>
+                <select
+                  value={roundingUnit}
+                  onChange={(e) => setRoundingUnit(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold"
+                >
+                  {!['1000', '500', '100', '5000', '10000'].includes(roundingUnit) && roundingUnit && (
+                    <option value={roundingUnit}>
+                      {roundingUnit}đ (Không chuẩn — nên đổi về 1.000đ)
+                    </option>
+                  )}
+                  <option value="1000">1.000đ (Khuyên dùng)</option>
+                  <option value="500">500đ</option>
+                  <option value="100">100đ</option>
+                  <option value="5000">5.000đ</option>
+                  <option value="10000">10.000đ</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          {/* Nhóm 3: Lưu trữ hóa đơn Google Drive */}
+          <div className="rounded-xl bg-slate-50/70 border border-slate-200 p-3.5 space-y-2">
+            <p className="text-xs font-bold text-slate-800">3. Lưu trữ hóa đơn Google Drive</p>
             <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">Tên câu lạc bộ</label>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">
+                ROOT_DRIVE_FOLDER_ID (Lưu ảnh hóa đơn)
+              </label>
               <input
                 type="text"
-                value={clubName}
-                onChange={(e) => setClubName(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
+                value={driveFolderId}
+                onChange={(e) => setDriveFolderId(e.target.value)}
+                placeholder="ID thư mục Google Drive"
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono"
               />
             </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Tiền tố nội dung VietQR
-              </label>
-              <input
-                type="text"
-                value={transferPrefix}
-                onChange={(e) => setTransferPrefix(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Giá sân / giờ (đ)
-              </label>
-              <input
-                type="number"
-                min={0}
-                step={5000}
-                value={courtPrice}
-                onChange={(e) => setCourtPrice(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Giá 1 quả cầu (đ)
-              </label>
-              <input
-                type="number"
-                min={0}
-                step={1000}
-                value={shuttlePrice}
-                onChange={(e) => setShuttlePrice(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Số sân mặc định
-              </label>
-              <input
-                type="number"
-                min={1}
-                value={defaultCourts}
-                onChange={(e) => setDefaultCourts(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Số giờ mặc định
-              </label>
-              <input
-                type="number"
-                min={0.5}
-                step={0.5}
-                value={defaultHours}
-                onChange={(e) => setDefaultHours(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Phí vãng lai mặc định (VND)
-              </label>
-              <input
-                type="number"
-                min={0}
-                step={5000}
-                value={guestFee}
-                onChange={(e) => setGuestFee(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-600 mb-1">
-                Làm tròn chia tiền (VND)
-              </label>
-              <select
-                value={roundingUnit}
-                onChange={(e) => setRoundingUnit(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-bold"
-              >
-                {!['1000', '500', '100', '5000', '10000'].includes(roundingUnit) && roundingUnit && (
-                  <option value={roundingUnit}>
-                    {roundingUnit}đ (Không chuẩn — nên đổi về 1.000đ)
-                  </option>
-                )}
-                <option value="1000">1.000đ (Khuyên dùng)</option>
-                <option value="500">500đ</option>
-                <option value="100">100đ</option>
-                <option value="5000">5.000đ</option>
-                <option value="10000">10.000đ</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1">
-              ROOT_DRIVE_FOLDER_ID (Lưu ảnh hóa đơn)
-            </label>
-            <input
-              type="text"
-              value={driveFolderId}
-              onChange={(e) => setDriveFolderId(e.target.value)}
-              placeholder="ID thư mục Google Drive"
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-mono"
-            />
           </div>
 
           <button
@@ -1068,6 +1563,236 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
               ))
             )}
           </div>
+
+          {capabilities.active === 'gas' ? (
+            <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 text-xs text-amber-800">
+              Quản lý Whitelist email &amp; Mã mời CLB chỉ hoạt động khi đang kết nối backend{' '}
+              <strong>Firebase</strong>.
+            </div>
+          ) : (
+            <div className="space-y-4 pt-2">
+              {/* CÁCH B: MÃ MỜI THÀNH VIÊN CLB */}
+              <form
+                onSubmit={(e) => void handleSaveInviteConfig(e)}
+                className="bg-white rounded-2xl border border-emerald-200 p-4 space-y-3 shadow-xs"
+              >
+                <div className="flex items-start justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                      <KeyRound className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Cách B: Mã mời thành viên CLB (Tự kích hoạt 1 lần)
+                      </h3>
+                      <p className="text-[11px] text-slate-500">
+                        Thành viên mới đăng nhập Google lần đầu chỉ cần nhập đúng mã này là vào được app.
+                      </p>
+                    </div>
+                  </div>
+                  <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-bold text-slate-700 bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-xl">
+                    <input
+                      type="checkbox"
+                      checked={inviteEnabled}
+                      onChange={(e) => setInviteEnabled(e.target.checked)}
+                      className="accent-emerald-600 w-4 h-4"
+                    />
+                    <span>{inviteEnabled ? 'Đang bật' : 'Đang tắt'}</span>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <input
+                      type={showInviteCode ? 'text' : 'password'}
+                      value={inviteCodeInput}
+                      onChange={(e) => setInviteCodeInput(e.target.value)}
+                      placeholder="Nhập mã mời bí mật (ít nhất 4 ký tự)"
+                      className="w-full rounded-xl border border-slate-200 pl-3 pr-9 py-2 text-sm font-mono font-bold"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowInviteCode((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      title={showInviteCode ? 'Ẩn mã' : 'Hiện mã'}
+                    >
+                      {showInviteCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleGenerateRandomInvite}
+                    className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Tạo mã ngẫu nhiên
+                  </button>
+
+                  {inviteCodeInput.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyInviteCode()}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-xs font-bold cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy mã</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Lưu mã mời</span>
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-slate-500">
+                  Gửi mã này vào nhóm Zalo CLB. Nếu muốn ngừng nhận người mới bằng mã, chỉ cần đổi mã hoặc tắt công tắc rồi bấm Lưu.
+                  {inviteUpdatedInfo ? ` (${inviteUpdatedInfo})` : ''}
+                </p>
+              </form>
+
+              {/* CÁCH A: DANH SÁCH EMAIL ĐƯỢC XEM APP (WHITELIST) */}
+              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                <div className="p-4 border-b border-slate-100 space-y-3">
+                  <div className="flex items-start justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <div className="w-8 h-8 rounded-xl bg-sky-100 text-sky-700 flex items-center justify-center shrink-0">
+                        <ShieldCheck className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Cách A: Danh sách Email được xem App ({allowedEmailsList.length})
+                        </h3>
+                        <p className="text-[11px] text-slate-500">
+                          Chỉ những email đang bật tại đây (hoặc Editor/Admin) mới được Firestore cho phép đọc dữ liệu CLB.
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleSyncAllowedEmails()}
+                      disabled={busy || loadingSecurity}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingSecurity ? 'animate-spin' : ''}`} />
+                      <span>Đồng bộ từ Thành viên &amp; Editor</span>
+                    </button>
+                  </div>
+
+                  <form
+                    onSubmit={(e) => void handleAddAllowedEmail(e)}
+                    className="grid grid-cols-1 sm:grid-cols-3 gap-2"
+                  >
+                    <input
+                      type="email"
+                      required
+                      value={newAllowEmail}
+                      onChange={(e) => setNewAllowEmail(e.target.value)}
+                      placeholder="member@gmail.com"
+                      className="rounded-xl border border-slate-200 px-3 py-2 text-xs sm:text-sm"
+                    />
+                    <input
+                      type="text"
+                      value={newAllowName}
+                      onChange={(e) => setNewAllowName(e.target.value)}
+                      placeholder="Tên thành viên (không bắt buộc)"
+                      className="rounded-xl border border-slate-200 px-3 py-2 text-xs sm:text-sm"
+                    />
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm vào Whitelist</span>
+                    </button>
+                  </form>
+                </div>
+
+                {loadingSecurity ? (
+                  <div className="p-6 text-center text-xs text-slate-500">
+                    Đang tải danh sách Whitelist...
+                  </div>
+                ) : allowedEmailsList.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-500 space-y-1">
+                    <p>Chưa có email nào trong Whitelist.</p>
+                    <p className="text-[11px] text-slate-400">
+                      Bấm nút &ldquo;Đồng bộ từ Thành viên &amp; Editor&rdquo; ở trên để tự điền nhanh trước khi Publish Rules.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-slate-100">
+                    {allowedEmailsList.map((row) => (
+                      <div
+                        key={row.email}
+                        className={`p-3.5 flex items-center justify-between gap-2 ${
+                          row.is_active ? '' : 'bg-slate-50/80 opacity-70'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-sm font-bold text-slate-900 truncate">
+                              {row.name || row.email}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                row.joined_via === 'INVITE_CODE'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : row.joined_via === 'SYNC'
+                                  ? 'bg-sky-50 text-sky-700'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {row.joined_via === 'INVITE_CODE'
+                                ? 'Qua mã mời'
+                                : row.joined_via === 'SYNC'
+                                ? 'Đồng bộ'
+                                : 'Admin thêm'}
+                            </span>
+                            {!row.is_active && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">
+                                Đã khóa
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-slate-500 truncate">{row.email}</p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleAllowedEmail(row)}
+                            disabled={busy}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                              row.is_active
+                                ? 'bg-amber-50 hover:bg-amber-100 text-amber-800'
+                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            {row.is_active ? 'Tạm khóa' : 'Mở lại'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteAllowedEmail(row.email)}
+                            disabled={busy}
+                            className="p-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer"
+                            title="Xóa khỏi Whitelist"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 

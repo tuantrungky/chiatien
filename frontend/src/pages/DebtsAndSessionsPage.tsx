@@ -603,25 +603,34 @@ export function DebtsAndSessionsPage({
     : visibleDrinkingTransfers.slice(0, DEBTS_LIST_LIMIT);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       {isEditor && (
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => onCreateNewSession('BADMINTON')}
-            className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold shadow-xs cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Thêm buổi Cầu lông</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onCreateNewSession('DRINKING')}
-            className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-2xl bg-orange-500 hover:bg-orange-600 text-white text-xs sm:text-sm font-bold shadow-xs cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Thêm buổi Ăn nhậu</span>
-          </button>
+        <div className="flex items-center justify-between gap-2 bg-white rounded-2xl border border-slate-200 px-3.5 py-2.5 shadow-xs flex-wrap">
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-slate-900">Công nợ &amp; Lịch sử buổi chơi</p>
+            <p className="text-[11px] text-slate-500">
+              Cầu lông nợ: <strong className="text-emerald-700">{formatVND(badmintonTotal)}</strong> · Nhậu nợ:{' '}
+              <strong className="text-orange-600">{formatVND(drinkingTotal)}</strong>
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onCreateNewSession('BADMINTON')}
+              className="inline-flex items-center gap-1 py-1.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Cầu lông</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onCreateNewSession('DRINKING')}
+              className="inline-flex items-center gap-1 py-1.5 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold shadow-xs cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Ăn nhậu</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -629,31 +638,33 @@ export function DebtsAndSessionsPage({
         <button
           type="button"
           onClick={() => handleSelectSubTab('DEBTS')}
-          className={`flex items-center justify-center gap-1.5 py-2.5 px-1.5 rounded-xl text-[11px] sm:text-sm font-bold transition cursor-pointer ${
+          className={`flex items-center justify-center gap-1.5 py-2 px-1.5 rounded-xl text-[11px] sm:text-sm font-bold transition cursor-pointer ${
             subTab === 'DEBTS'
               ? 'bg-white text-emerald-700 shadow-xs'
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
           <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-          <span className="truncate">Công nợ tách biệt</span>
+          <span className="truncate">
+            Công nợ{allBadmintonRowsCount + visibleDrinkingTransfers.length > 0 ? ` (${allBadmintonRowsCount + visibleDrinkingTransfers.length})` : ''}
+          </span>
         </button>
         <button
           type="button"
           onClick={() => handleSelectSubTab('RECONCILE')}
-          className={`flex items-center justify-center gap-1.5 py-2.5 px-1.5 rounded-xl text-[11px] sm:text-sm font-bold transition cursor-pointer ${
+          className={`flex items-center justify-center gap-1.5 py-2 px-1.5 rounded-xl text-[11px] sm:text-sm font-bold transition cursor-pointer ${
             subTab === 'RECONCILE'
               ? 'bg-white text-sky-700 shadow-xs'
               : 'text-slate-600 hover:text-slate-900'
           }`}
         >
           <Scale className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-          <span className="truncate">Đối soát gộp (1+2+3)</span>
+          <span className="truncate">Đối soát (1+2+3)</span>
         </button>
         <button
           type="button"
           onClick={() => handleSelectSubTab('SESSIONS')}
-          className={`flex items-center justify-center gap-1.5 py-2.5 px-1.5 rounded-xl text-[11px] sm:text-sm font-bold transition cursor-pointer ${
+          className={`flex items-center justify-center gap-1.5 py-2 px-1.5 rounded-xl text-[11px] sm:text-sm font-bold transition cursor-pointer ${
             subTab === 'SESSIONS'
               ? 'bg-white text-emerald-700 shadow-xs'
               : 'text-slate-600 hover:text-slate-900'
@@ -707,7 +718,32 @@ export function DebtsAndSessionsPage({
             </div>
           </div>
 
-          {/* KHỐI 1: TIỀN CẦU LÔNG (THẲNG THỦ QUỸ) */}
+          {/* THANH CHÚ THÍCH 1 + 2 + 3 KHỚP VỚI TAB ĐỐI SOÁT */}
+          <div className="rounded-2xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 flex items-center justify-between gap-2 flex-wrap text-[11px]">
+            <div className="flex items-center gap-1.5 flex-wrap text-slate-700">
+              <span className="font-bold text-slate-800">3 nguồn công nợ:</span>
+              <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                [1] Cầu tháng (Cố định)
+              </span>
+              <span className="text-slate-400">+</span>
+              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">
+                [2] Vãng lai &amp; Đánh lẻ
+              </span>
+              <span className="text-slate-400">+</span>
+              <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 font-bold">
+                [3] Ăn nhậu
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleSelectSubTab('RECONCILE')}
+              className="font-bold text-sky-700 hover:text-sky-900 hover:underline cursor-pointer shrink-0"
+            >
+              Xem bảng gộp (1+2+3) →
+            </button>
+          </div>
+
+          {/* KHỐI 1+2: TIỀN CẦU LÔNG (THẲNG THỦ QUỸ / NGƯỜI ỨNG) */}
           {filteredDebts.showBadmintonSection && (
           <section className="bg-white rounded-2xl border border-emerald-200 shadow-xs overflow-hidden">
             <div className="px-4 py-3 bg-emerald-50/70 border-b border-emerald-100 flex items-center justify-between gap-2">
@@ -715,13 +751,13 @@ export function DebtsAndSessionsPage({
                 <Trophy className="w-4 h-4 text-emerald-700" />
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-sm font-bold text-emerald-950">1. Tiền Cầu lông</h2>
+                    <h2 className="text-sm font-bold text-emerald-950">[1 + 2] Tiền Cầu lông</h2>
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white/80 text-emerald-800">
                       {allBadmintonRowsCount} khoản
                     </span>
                   </div>
                   <p className="text-[11px] text-emerald-700">
-                    Chuyển thẳng Thủ quỹ {treasurer?.name || ''} (không cấn trừ với tiền nhậu)
+                    Chuyển thẳng Thủ quỹ {treasurer?.name || ''} (riêng Đánh lẻ phát sinh trả người ứng tiền nếu không trích quỹ)
                   </p>
                 </div>
               </div>
@@ -772,6 +808,19 @@ export function DebtsAndSessionsPage({
             ) : (
               <>
               <div className="divide-y divide-slate-100">
+                {slicedMonthlyDues.length > 0 && (
+                  <div className="px-4 py-2 bg-emerald-50/50 flex items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-1.5 font-bold text-emerald-900">
+                      <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-600 text-white text-[10px]">
+                        1
+                      </span>
+                      <span>Cầu lông tháng (Cố định)</span>
+                    </div>
+                    <span className="font-semibold text-emerald-700">
+                      {visibleMonthlyDues.length} khoản
+                    </span>
+                  </div>
+                )}
                 {slicedMonthlyDues.map((d) => {
                   const dateRef = d.issued_at || `${d.month}-01`;
                   const ov = getOverdueInfo(dateRef, todayStr);
@@ -847,6 +896,20 @@ export function DebtsAndSessionsPage({
                     </div>
                   );
                 })}
+
+                {(slicedGuestDues.length > 0 || slicedAdhocDues.length > 0) && (
+                  <div className="px-4 py-2 bg-amber-50/60 flex items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-1.5 font-bold text-amber-900">
+                      <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-amber-600 text-white text-[10px]">
+                        2
+                      </span>
+                      <span>Vãng lai &amp; Đánh lẻ phát sinh</span>
+                    </div>
+                    <span className="font-semibold text-amber-800">
+                      {visibleGuestDues.length + visibleAdhocDues.length} khoản
+                    </span>
+                  </div>
+                )}
 
                 {slicedGuestDues.map((g) => {
                   const ov = getOverdueInfo(g.session_date, todayStr);
@@ -1029,7 +1092,7 @@ export function DebtsAndSessionsPage({
           </section>
           )}
 
-          {/* KHỐI 2: TIỀN ĂN NHẬU (TỐI ƯU NỘI BỘ NHÓM NHẬU) */}
+          {/* KHỐI 3: TIỀN ĂN NHẬU (TỐI ƯU NỘI BỘ NHÓM NHẬU) */}
           {filteredDebts.showDrinkingSection && (
           <section className="bg-white rounded-2xl border border-orange-200 shadow-xs overflow-hidden">
             <div className="px-4 py-3 bg-orange-50/70 border-b border-orange-100 flex items-center justify-between gap-2">
@@ -1037,7 +1100,7 @@ export function DebtsAndSessionsPage({
                 <Utensils className="w-4 h-4 text-orange-600" />
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-sm font-bold text-orange-950">2. Tiền Ăn nhậu</h2>
+                    <h2 className="text-sm font-bold text-orange-950">[3] Tiền Ăn nhậu</h2>
                     <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-white/80 text-orange-800">
                       {visibleDrinkingTransfers.length} khoản
                     </span>

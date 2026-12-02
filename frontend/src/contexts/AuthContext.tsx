@@ -1,6 +1,12 @@
 import { onIdTokenChanged } from 'firebase/auth';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ApiClientError, isMockMode, linkMemberEmail, verifyEditor } from '../services/api';
+import {
+  ApiClientError,
+  isMockMode,
+  linkMemberEmail,
+  redeemClubInviteCode,
+  verifyEditor,
+} from '../services/api';
 import {
   getFirebaseAuth,
   getFreshFirebaseIdToken,
@@ -20,15 +26,18 @@ interface AuthContextValue {
   editor: VerifyEditorResponse | null;
   idToken: string | null;
   exp: number | null;
+  authReady: boolean;
   isLoggedIn: boolean;
   isEditor: boolean;
   isAdmin: boolean;
+  isClubMember: boolean;
   usesFirebaseAuth: boolean;
   myMemberId: string | null;
   setMyMemberId: (memberId: string | null) => void;
   needsMemberLink: boolean;
   dismissMemberLinkPrompt: () => void;
   linkMyMember: (memberId: string) => Promise<boolean>;
+  redeemInviteCode: (code: string) => Promise<boolean>;
   loginModalOpen: boolean;
   reauthRequired: boolean;
   authLoading: boolean;
@@ -113,6 +122,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const silentPromptAttempted = useRef(false);
 
   const usesFirebaseAuth = isFirebaseConfigured() && providerMode !== 'mock';
+  const [authReady, setAuthReady] = useState<boolean>(() => !usesFirebaseAuth);
 
   useEffect(() => {
     return subscribeProviderMode((nextMode) => {
@@ -155,11 +165,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         verified.isEditor ?? (verified.role === 'ADMIN' || verified.role === 'EDITOR')
       );
       if (!silent) {
-        toast.success(
-          verifiedIsEditor
-            ? `Đã đăng nhập Editor (${verified.name})`
-            : `Đã đăng nhập Thành viên (${verified.name})`
-        );
+        const verifiedIsClubMember = Boolean(verifiedIsEditor || verified.isClubMember);
+        if (verifiedIsEditor) {
+          toast.success(`Đã đăng nhập Editor (${verified.name})`);
+        } else if (verifiedIsClubMember) {
+          toast.success(`Đã đăng nhập Thành viên (${verified.name})`);
+        } else {
+          toast.info(`Đã đăng nhập ${verified.email}. Hãy nhập mã mời CLB để truy cập.`);
+        }
       }
       return true;
     },
@@ -211,16 +224,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Theo dõi phiên Firebase Auth: tự khôi phục & tự làm mới token vĩnh viễn (không hết hạn 1 giờ)
   useEffect(() => {
-    if (!usesFirebaseAuth) return;
+    if (!usesFirebaseAuth) {
+      setAuthReady(true);
+      return;
+    }
+    setAuthReady(false);
     const auth = getFirebaseAuth();
     const unsub = onIdTokenChanged(auth, async (user) => {
-      if (!user) return;
+      if (!user) {
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(PROFILE_KEY);
+        setSession(null);
+        setAuthReady(true);
+        return;
+      }
       try {
         const freshToken = await user.getIdToken();
         const verified = await verifyEditor(freshToken);
         persistVerifiedSession(freshToken, verified, true);
       } catch {
         // Giữ nguyên state hiện tại nếu tạm mất mạng
+      } finally {
+        setAuthReady(true);
       }
     });
     return () => unsub();
@@ -365,6 +390,37 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [getFreshIdToken, session, setMyMemberId, toast]
   );
 
+  const redeemInviteCode = useCallback(
+    async (code: string): Promise<boolean> => {
+      const token = await getFreshIdToken();
+      if (!token) {
+        const msg = 'Vui lòng đăng nhập Google trước khi nhập mã mời.';
+        setAuthError(msg);
+        toast.error(msg);
+        return false;
+      }
+      setAuthLoading(true);
+      setAuthError(null);
+      try {
+        const verified = await redeemClubInviteCode(token, code);
+        const ok = persistVerifiedSession(token, verified, true);
+        if (ok && (verified.isClubMember || verified.isEditor)) {
+          toast.success('Chào mừng bạn gia nhập CLB!');
+        }
+        return Boolean(ok && (verified.isClubMember || verified.isEditor));
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Mã mời CLB không đúng hoặc đang bị tắt.';
+        setAuthError(msg);
+        toast.error(msg);
+        return false;
+      } finally {
+        setAuthLoading(false);
+      }
+    },
+    [getFreshIdToken, persistVerifiedSession, toast]
+  );
+
   const dismissMemberLinkPrompt = useCallback(() => {
     setDismissedMemberLink(true);
   }, []);
@@ -372,12 +428,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(PROFILE_KEY);
+    try {
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith('cln_swr_v6')) {
+          localStorage.removeItem(k);
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
     setSession(null);
     setDismissedMemberLink(false);
     setReauthRequired(false);
     setAuthError(null);
     void signOutFirebase().catch(() => {});
-    toast.info('Đã chuyển về chế độ Viewer.');
+    toast.info('Đã đăng xuất tài khoản.');
     try {
       window.google?.accounts?.id?.disableAutoSelect();
     } catch {
@@ -425,8 +490,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       session?.idToken &&
       (session.editor.isEditor ?? (session.editor.role === 'ADMIN' || session.editor.role === 'EDITOR'))
   );
+  const isClubMember = Boolean(
+    isMockMode() || isEditor || (isLoggedIn && session?.editor?.isClubMember === true)
+  );
   const needsMemberLink = Boolean(
-    isLoggedIn && !isEditor && !session?.editor?.linkedMemberId && !dismissedMemberLink
+    isLoggedIn &&
+      isClubMember &&
+      !isEditor &&
+      !session?.editor?.linkedMemberId &&
+      !dismissedMemberLink
   );
 
   return (
@@ -435,15 +507,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         editor: session?.editor ?? null,
         idToken: session?.idToken ?? null,
         exp: session?.exp ?? null,
+        authReady,
         isLoggedIn,
         isEditor,
         isAdmin: session?.editor?.role === 'ADMIN',
+        isClubMember,
         usesFirebaseAuth,
         myMemberId,
         setMyMemberId,
         needsMemberLink,
         dismissMemberLinkPrompt,
         linkMyMember,
+        redeemInviteCode,
         loginModalOpen,
         reauthRequired,
         authLoading,

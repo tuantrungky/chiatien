@@ -161,6 +161,8 @@ var SHEET_SCHEMA = {
     'entry_type',
     'category',
     'amount',
+    'shuttle_qty_delta',
+    'member_id',
     'transfer_group_id',
     'ref_month',
     'note',
@@ -185,6 +187,7 @@ var TEXT_COLUMNS = {
   issued_at: true,
   fund_id: true,
   entry_type: true,
+  member_id: true,
   transfer_group_id: true,
   ref_month: true
 };
@@ -204,6 +207,11 @@ var DEFAULT_SETTINGS_ROWS = [
     key: 'shuttle_price',
     value: '0',
     description: 'Giá 1 quả cầu mặc định (VND)'
+  },
+  {
+    key: 'shuttles_per_tube',
+    value: '12',
+    description: 'Số cái cầu trong 1 ống cầu (10 hoặc 12)'
   },
   {
     key: 'default_court_count',
@@ -846,6 +854,7 @@ function getSettingsMap() {
   var guestFee = toInt_(raw.guest_fee !== undefined ? raw.guest_fee : raw.default_guest_fee, 50000);
   var courtPrice = toInt_(raw.court_price_per_hour, 0);
   var shuttlePrice = toInt_(raw.shuttle_price, 0);
+  var shuttlesPerTube = toInt_(raw.shuttles_per_tube, 12) === 10 ? 10 : 12;
   var defaultCourts = toInt_(raw.default_court_count, 2);
   var defaultHours = toFloat_(raw.default_play_hours, 1.5);
 
@@ -856,6 +865,7 @@ function getSettingsMap() {
     default_guest_fee: guestFee,
     court_price_per_hour: courtPrice,
     shuttle_price: shuttlePrice,
+    shuttles_per_tube: shuttlesPerTube,
     default_court_count: defaultCourts,
     default_play_hours: defaultHours,
     drive_folder_id: String(raw.drive_folder_id || '').trim(),
@@ -1950,13 +1960,28 @@ var VALID_FUND_CATEGORIES_MAP_ = {
   CUSTOM_MEMBER: true,
   MONTH_CLOSE_TRANSFER: true,
   RESERVE_TOPUP: true,
+  SHUTTLE_PURCHASE: true,
+  SHUTTLE_USAGE: true,
+  MEMBER_DEPOSIT: true,
+  MEMBER_DEPOSIT_REFUND: true,
+  VENUE_DEPOSIT: true,
+  VENUE_DEPOSIT_RETURN: true,
+  DRINKING_SURPLUS: true,
+  DRINKING_PARTY: true,
   OTHER: true
 };
 
 function normalizeFundId_(raw) {
-  return String(raw || '').trim().toUpperCase() === 'RESERVE_FUND'
-    ? 'RESERVE_FUND'
-    : 'OPERATING_FUND';
+  var upper = String(raw || '').trim().toUpperCase();
+  if (
+    upper === 'RESERVE_FUND' ||
+    upper === 'DEPOSIT_FUND' ||
+    upper === 'SHUTTLE_INVENTORY' ||
+    upper === 'DRINKING_EVENT_FUND'
+  ) {
+    return upper;
+  }
+  return 'OPERATING_FUND';
 }
 
 function normalizeFundLedgerEntryType_(raw, fallbackType) {
@@ -1993,7 +2018,7 @@ function lastDayOfMonthStr_(monthStr) {
 
 function fundLedgerEntryToTransaction_(e) {
   var signed = getFundEntrySignedAmount_(e);
-  return {
+  var out = {
     id: e.entry_id,
     date: e.date,
     type: signed >= 0 ? 'INCOME' : 'EXPENSE',
@@ -2006,6 +2031,10 @@ function fundLedgerEntryToTransaction_(e) {
     ref_month: e.ref_month || '',
     created_at: e.created_at || ''
   };
+  var qtyDelta = Math.round(Number(e.shuttle_qty_delta || 0) || 0);
+  if (qtyDelta !== 0) out.shuttle_qty_delta = qtyDelta;
+  if (e.member_id) out.member_id = String(e.member_id).trim();
+  return out;
 }
 
 function normalizeFundTransactionsList_(rawList, targetMonth, nowStr) {
@@ -2014,7 +2043,8 @@ function normalizeFundTransactionsList_(rawList, targetMonth, nowStr) {
   for (var i = 0; i < rawList.length; i++) {
     var it = rawList[i] || {};
     var rawNum = Math.round(Number(it.amount) || 0);
-    if (rawNum === 0) continue;
+    var qtyDelta = Math.round(Number(it.shuttle_qty_delta !== undefined ? it.shuttle_qty_delta : (it.shuttleQtyDelta || 0)) || 0);
+    if (rawNum === 0 && qtyDelta === 0) continue;
     var rawType = String(it.type || '').trim().toUpperCase();
     var fallbackType = (rawType === 'INCOME' || (rawType === '' && rawNum > 0)) ? 'INCOME' : 'EXPENSE';
     var entryType = normalizeFundLedgerEntryType_(it.entry_type || it.entryType, fallbackType);
@@ -2024,11 +2054,12 @@ function normalizeFundTransactionsList_(rawList, targetMonth, nowStr) {
         ? 'EXPENSE'
         : (rawNum < 0 || rawType === 'EXPENSE') ? 'EXPENSE' : 'INCOME';
     var amount = Math.abs(rawNum);
-    if (amount <= 0) continue;
+    if (amount <= 0 && qtyDelta === 0) continue;
     var rawCat = String(it.category || '').trim().toUpperCase();
     var category = VALID_FUND_CATEGORIES_MAP_[rawCat] ? rawCat : 'OTHER';
     var dateRaw = String(it.date || '').trim();
     var date = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : (targetMonth + '-01');
+    var memberId = String(it.member_id || it.memberId || '').trim();
     var item = {
       id: String(it.id || generateId_('FND') + '_' + i),
       date: date,
@@ -2042,6 +2073,8 @@ function normalizeFundTransactionsList_(rawList, targetMonth, nowStr) {
     };
     if (it.transfer_group_id) item.transfer_group_id = String(it.transfer_group_id);
     if (it.ref_month) item.ref_month = String(it.ref_month);
+    if (qtyDelta !== 0) item.shuttle_qty_delta = qtyDelta;
+    if (memberId) item.member_id = memberId;
     out.push(item);
   }
   out.sort(function (a, b) { return a.date.localeCompare(b.date); });
@@ -2058,13 +2091,15 @@ function collectEffectiveFundLedgerEntries_(allBillsOpt) {
     if (!eId) continue;
     var entryType = normalizeFundLedgerEntryType_(raw.entry_type, 'EXPENSE');
     var rawAmt = Math.round(Number(raw.amount) || 0);
-    if (rawAmt === 0) continue;
+    var qtyDelta = Math.round(Number(raw.shuttle_qty_delta || 0) || 0);
+    if (rawAmt === 0 && qtyDelta === 0) continue;
     var rawDate = String(raw.date || '').trim();
     var rawMonth = String(raw.month || '').trim();
     var date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : ((rawMonth || todayDateStr_().slice(0, 7)) + '-01');
     var month = /^\d{4}-\d{2}$/.test(rawMonth) ? rawMonth : date.slice(0, 7);
     var rawCat = String(raw.category || '').trim().toUpperCase();
-    byId[eId] = {
+    var memberId = String(raw.member_id || '').trim();
+    var entryObj = {
       entry_id: eId,
       date: date,
       month: month,
@@ -2079,6 +2114,9 @@ function collectEffectiveFundLedgerEntries_(allBillsOpt) {
       created_at: String(raw.created_at || ''),
       updated_at: String(raw.updated_at || raw.created_at || '')
     };
+    if (qtyDelta !== 0) entryObj.shuttle_qty_delta = qtyDelta;
+    if (memberId) entryObj.member_id = memberId;
+    byId[eId] = entryObj;
   }
 
   var allBills = allBillsOpt || getSheetObjects_('Monthly_Bills');
@@ -2161,18 +2199,54 @@ function getMonthlyBillData(monthStr, _depth) {
     sessionsTotal += sessionsInMonth[si].total_amount;
   }
 
+  var attRows = getSheetObjects_('Attendance');
+  var attBySessionMap = {};
+  for (var abi = 0; abi < attRows.length; abi++) {
+    var abRow = attRows[abi];
+    var abSid = String(abRow.session_id || '').trim();
+    if (!abSid) continue;
+    if (!attBySessionMap[abSid]) attBySessionMap[abSid] = [];
+    attBySessionMap[abSid].push(abRow);
+  }
+
   var clubFundShuttleIncome = 0;
+  var clubFundShuttleCollected = 0;
   for (var cfs = 0; cfs < allBadmintonSessions.length; cfs++) {
     var adSess = allBadmintonSessions[cfs];
     if (adSess.billing_mode !== 'AD_HOC' || adSess.date.slice(0, 7) !== targetMonth) continue;
     var parsedAdCost = adSess.cost_detail ? parseJsonSafe_(String(adSess.cost_detail), null) : null;
     if (parsedAdCost && parsedAdCost.shuttleSource === 'CLUB_FUND' && toInt_(adSess.shuttle_amount, 0) > 0) {
-      clubFundShuttleIncome += Math.min(toInt_(adSess.shuttle_amount, 0), toInt_(adSess.total_amount, 0));
+      var clubShuttle = Math.min(toInt_(adSess.shuttle_amount, 0), toInt_(adSess.total_amount, 0));
+      clubFundShuttleIncome += clubShuttle;
+
+      var sessAtts = attBySessionMap[adSess.session_id] || [];
+      var courtAndOther = Math.max(0, toInt_(adSess.court_amount, 0)) + Math.max(0, toInt_(adSess.other_amount, 0));
+      if (courtAndOther === 0) {
+        var paidAmt = 0;
+        for (var pai = 0; pai < sessAtts.length; pai++) {
+          if (toBoolean_(sessAtts[pai].is_paid)) {
+            paidAmt += Math.max(0, toInt_(sessAtts[pai].fee_amount, 0));
+          }
+        }
+        clubFundShuttleCollected += Math.min(clubShuttle, paidAmt);
+      } else {
+        var nonPayerCount = 0;
+        var paidNonPayerCount = 0;
+        for (var npi = 0; npi < sessAtts.length; npi++) {
+          if (String(sessAtts[npi].member_id || '').trim() !== String(adSess.payer_id || '').trim()) {
+            nonPayerCount++;
+            if (toBoolean_(sessAtts[npi].is_paid)) paidNonPayerCount++;
+          }
+        }
+        if (nonPayerCount > 0) {
+          clubFundShuttleCollected += Math.round(clubShuttle * (paidNonPayerCount / nonPayerCount));
+        }
+      }
     }
   }
+  var unpaidClubFundShuttle = Math.max(0, clubFundShuttleIncome - clubFundShuttleCollected);
 
   // Tính phí vãng lai đã thu trong tháng targetMonth (chỉ tính buổi cố định MONTHLY)
-  var attRows = getSheetObjects_('Attendance');
   var guestPaidCount = 0;
   var guestPaidAmount = 0;
   var guestUnpaidAmount = 0;
@@ -2302,7 +2376,7 @@ function getMonthlyBillData(monthStr, _depth) {
       if (le.fund_id === 'OPERATING_FUND') {
         if (signedLe >= 0) fundIncomeTotal += signedLe;
         else fundExpenseTotal += Math.abs(signedLe);
-      } else {
+      } else if (le.fund_id === 'RESERVE_FUND') {
         if (signedLe >= 0) reserveMonthIncome += signedLe;
         else reserveMonthExpense += Math.abs(signedLe);
       }
@@ -2332,10 +2406,149 @@ function getMonthlyBillData(monthStr, _depth) {
     parsedBillDetail.carryOutOverride !== null &&
     parsedBillDetail.carryOutOverride !== '' &&
     isFinite(Number(parsedBillDetail.carryOutOverride));
+  var hasExplicitCashTracking =
+    (parsedBillDetail && (parsedBillDetail.venuePaid !== undefined || parsedBillDetail.shuttleStockPurchased !== undefined));
+  var shuttleStockPortion = (parsedBillDetail && parsedBillDetail.shuttleStockPurchased)
+    ? Math.max(0, toInt_(billRow && billRow.shuttle_tube_amount, 0))
+    : 0;
+  var paidVenueOutflow = (status === 'OPEN' && hasExplicitCashTracking)
+    ? (parsedBillDetail.venuePaid
+        ? Math.max(0, toInt_(parsedBillDetail.venuePaidAmount !== undefined ? parsedBillDetail.venuePaidAmount : Math.max(0, actualCost - shuttleStockPortion), 0))
+        : 0)
+    : Math.max(0, actualCost - shuttleStockPortion);
+
   var carryOut = hasCarryOutOverride
     ? Math.round(Number(parsedBillDetail.carryOutOverride))
     : (carryIn + billedTotal + guestPaidAmount + clubFundShuttleIncome + fundTransactionsNet - actualCost - refundCreditsTotal - paidFromFundContribsTotal);
-  var cashBalance = carryIn + collectedMainTotal + guestPaidAmount + clubFundShuttleIncome + fundTransactionsNet - actualCost - refundCreditsTotal - paidFromFundContribsTotal;
+  var cashBalance = carryIn + collectedMainTotal + guestPaidAmount + clubFundShuttleCollected + fundTransactionsNet - paidVenueOutflow - refundCreditsTotal - paidFromFundContribsTotal;
+
+  // Giai đoạn 2: Quỹ Cọc / Ký quỹ (DEPOSIT_FUND) & Dư góp cầu (carry_over_credits)
+  var depositFundNetCash = 0;
+  var memberDepositNet = 0;
+  var venueDepositNet = 0;
+  var shuttleInventoryCashNet = 0;
+  var purchasedQty = 0;
+  var purchasedCost = 0;
+  var ledgerQtyNet = 0;
+  var drinkingEventBalance = 0;
+  for (var lf2 = 0; lf2 < allLedger.length; lf2++) {
+    var le2 = allLedger[lf2];
+    var signed2 = getFundEntrySignedAmount_(le2);
+    if (le2.fund_id === 'DEPOSIT_FUND') {
+      depositFundNetCash += signed2;
+      if (le2.category === 'MEMBER_DEPOSIT' || le2.category === 'MEMBER_DEPOSIT_REFUND') {
+        memberDepositNet += signed2;
+      } else if (le2.category === 'VENUE_DEPOSIT' || le2.category === 'VENUE_DEPOSIT_RETURN') {
+        venueDepositNet += -signed2;
+      }
+    } else if (le2.fund_id === 'SHUTTLE_INVENTORY') {
+      shuttleInventoryCashNet += signed2;
+      var qDelta2 = Math.round(Number(le2.shuttle_qty_delta || 0) || 0);
+      ledgerQtyNet += qDelta2;
+      if (le2.category === 'SHUTTLE_PURCHASE' && qDelta2 > 0) {
+        purchasedQty += qDelta2;
+        purchasedCost += Math.abs(signed2);
+      }
+    } else if (le2.fund_id === 'DRINKING_EVENT_FUND') {
+      drinkingEventBalance += signed2;
+    }
+  }
+  var memberDepositLiability = Math.max(0, memberDepositNet);
+  var venueDepositAsset = Math.max(0, venueDepositNet);
+
+  var carryOverCreditsLiability = 0;
+  var relevantBills = allBills.filter(function (b) {
+    var bm = String(b.month || '').trim();
+    return bm && bm <= targetMonth && (toInt_(b.billed_total, 0) > 0 || String(b.status || '').toUpperCase() === 'CLOSED');
+  });
+  relevantBills.sort(function (a, b) { return String(b.month || '').localeCompare(String(a.month || '')); });
+  if (relevantBills.length > 0 && relevantBills[0].carry_over_credits) {
+    var cocList = normalizeContributionsList_(
+      parseJsonSafe_(String(relevantBills[0].carry_over_credits || ''), []),
+      membersMap
+    );
+    for (var ci = 0; ci < cocList.length; ci++) {
+      carryOverCreditsLiability += Math.max(0, toInt_(cocList[ci].amount, 0));
+    }
+  }
+
+  // Giai đoạn 2: Trung chuyển Thủ quỹ (TREASURER_CLEARING)
+  var treasurerIdForClearing = String(settings.treasurer_member_id || '').trim();
+  var clearingUnreconciledIn = 0;
+  var clearingUnreconciledOut = 0;
+  if (treasurerIdForClearing) {
+    var allSettlements = getSheetObjects_('Settlements');
+    for (var sti = 0; sti < allSettlements.length; sti++) {
+      var stRow = allSettlements[sti];
+      if (toBoolean_(stRow.is_reconciled)) continue;
+      var stCat = String(stRow.category || '').trim().toUpperCase();
+      if (stCat && stCat !== 'DRINKING') continue;
+      var stAmt = Math.max(0, toInt_(stRow.amount, 0));
+      if (stAmt <= 0) continue;
+      var stFrom = String(stRow.from_member_id || '').trim();
+      var stTo = String(stRow.to_member_id || '').trim();
+      if (stTo === treasurerIdForClearing && stFrom !== treasurerIdForClearing) {
+        clearingUnreconciledIn += stAmt;
+      } else if (stFrom === treasurerIdForClearing && stTo !== treasurerIdForClearing) {
+        clearingUnreconciledOut += stAmt;
+      }
+    }
+  }
+  var clearingNetHeld = clearingUnreconciledIn - clearingUnreconciledOut;
+
+  // Giai đoạn 3: Kho Cầu CLB (SHUTTLE_INVENTORY)
+  var defaultPerTube = toInt_(settings.shuttles_per_tube, 12) === 10 ? 10 : 12;
+  for (var bci = 0; bci < allBills.length; bci++) {
+    var bRow = allBills[bci];
+    if (!bRow || !bRow.shuttle_contributions) continue;
+    var billDetailForTube = bRow.bill_detail ? parseJsonSafe_(String(bRow.bill_detail), null) : null;
+    var billPerTube = (billDetailForTube && (billDetailForTube.shuttleStockPerTube === 10 || billDetailForTube.shuttleStockPerTube === 12))
+      ? billDetailForTube.shuttleStockPerTube
+      : defaultPerTube;
+    var contribArr = normalizeContributionsList_(parseJsonSafe_(String(bRow.shuttle_contributions || ''), []), membersMap);
+    for (var sci = 0; sci < contribArr.length; sci++) {
+      var scItem = contribArr[sci];
+      var cPieces = Math.round(Math.max(0, Number(scItem.tube_qty) || 0) * billPerTube);
+      if (cPieces <= 0) continue;
+      ledgerQtyNet += cPieces;
+      var cAmt = Math.max(0, toInt_(scItem.amount, 0));
+      if (cAmt > 0) {
+        purchasedQty += cPieces;
+        purchasedCost += cAmt;
+      }
+    }
+  }
+  var shuttleInventoryAvgPrice = (purchasedQty > 0 && purchasedCost > 0)
+    ? Math.round(purchasedCost / purchasedQty)
+    : Math.max(0, toInt_(settings.shuttle_price, 25000));
+  var clubShuttleUsedQty = 0;
+  for (var acu = 0; acu < allBadmintonSessions.length; acu++) {
+    var acuSess = allBadmintonSessions[acu];
+    if (!acuSess.cost_detail) continue;
+    var acuCost = parseJsonSafe_(String(acuSess.cost_detail), null);
+    if (acuCost && acuCost.shuttleSource === 'CLUB_FUND') {
+      clubShuttleUsedQty += Math.max(0, toInt_(acuSess.shuttle_qty, 0));
+    }
+  }
+  var shuttleInventoryQty = ledgerQtyNet - clubShuttleUsedQty;
+  var shuttleInventoryValue = Math.max(0, shuttleInventoryQty) * shuttleInventoryAvgPrice;
+
+  var expectedTreasurerBankCash =
+    cashBalance +
+    reserveBalance +
+    depositFundNetCash +
+    shuttleInventoryCashNet +
+    drinkingEventBalance +
+    clearingNetHeld;
+  var totalClubReceivables = unpaidMainTotal + guestUnpaidAmount + unpaidClubFundShuttle;
+  var totalNonCashAssets = venueDepositAsset + shuttleInventoryValue;
+  var totalClubNetWorth =
+    expectedTreasurerBankCash +
+    totalClubReceivables +
+    totalNonCashAssets -
+    memberDepositLiability -
+    carryOverCreditsLiability -
+    clearingNetHeld;
 
   var fundSummary = {
     reserveBalance: reserveBalance,
@@ -2347,7 +2560,23 @@ function getMonthlyBillData(monthStr, _depth) {
     operatingCarryOutBeforeTransfer: carryOut + monthCloseTransferToReserve,
     monthCloseTransferToReserve: monthCloseTransferToReserve,
     totalClubCashBalance: cashBalance + reserveBalance,
-    totalClubProjectedBalance: carryOut + reserveBalance
+    totalClubProjectedBalance: carryOut + reserveBalance,
+    depositFundNetCash: depositFundNetCash,
+    memberDepositLiability: memberDepositLiability,
+    venueDepositAsset: venueDepositAsset,
+    carryOverCreditsLiability: carryOverCreditsLiability,
+    clearingUnreconciledIn: clearingUnreconciledIn,
+    clearingUnreconciledOut: clearingUnreconciledOut,
+    clearingNetHeld: clearingNetHeld,
+    shuttleInventoryCashNet: shuttleInventoryCashNet,
+    shuttleInventoryQty: shuttleInventoryQty,
+    shuttleInventoryAvgPrice: shuttleInventoryAvgPrice,
+    shuttleInventoryValue: shuttleInventoryValue,
+    drinkingEventBalance: drinkingEventBalance,
+    expectedTreasurerBankCash: expectedTreasurerBankCash,
+    totalClubReceivables: totalClubReceivables,
+    totalNonCashAssets: totalNonCashAssets,
+    totalClubNetWorth: totalClubNetWorth
   };
 
   var prevDirectContributions = normalizeContributionsList_(
@@ -2391,6 +2620,7 @@ function getMonthlyBillData(monthStr, _depth) {
     refund_credits_total: refundCreditsTotal,
     carry_over_credits: billRow ? String(billRow.carry_over_credits || '') : '',
     club_fund_shuttle_income: clubFundShuttleIncome,
+    club_fund_shuttle_collected: clubFundShuttleCollected,
     fund_income_total: fundIncomeTotal,
     fund_expense_total: fundExpenseTotal,
     fund_transactions_net: fundTransactionsNet,
@@ -2715,6 +2945,16 @@ function issueMonthlyBillRecord(payload, editorEmail) {
 
   var carryOut = carryIn + billedTotal + currentData.bill.guest_income + (currentData.bill.club_fund_shuttle_income || 0) + (currentData.bill.fund_transactions_net || 0) - nextActualCost - refundCreditsTotal - (currentData.bill.paid_from_fund_contribs_total || 0);
   var billDetailObj = (p.billDetail && typeof p.billDetail === 'object') ? p.billDetail : {};
+  if (existingParsedDetail) {
+    if (existingParsedDetail.venuePaid !== undefined && billDetailObj.venuePaid === undefined) billDetailObj.venuePaid = existingParsedDetail.venuePaid;
+    if (existingParsedDetail.venuePaidAt && !billDetailObj.venuePaidAt) billDetailObj.venuePaidAt = existingParsedDetail.venuePaidAt;
+    if (existingParsedDetail.venuePaidAmount !== undefined && billDetailObj.venuePaidAmount === undefined) billDetailObj.venuePaidAmount = existingParsedDetail.venuePaidAmount;
+    if (existingParsedDetail.shuttleStockPurchased !== undefined && billDetailObj.shuttleStockPurchased === undefined) billDetailObj.shuttleStockPurchased = existingParsedDetail.shuttleStockPurchased;
+    if (existingParsedDetail.shuttleStockPurchasedAt && !billDetailObj.shuttleStockPurchasedAt) billDetailObj.shuttleStockPurchasedAt = existingParsedDetail.shuttleStockPurchasedAt;
+    if (existingParsedDetail.shuttleStockEntryId && !billDetailObj.shuttleStockEntryId) billDetailObj.shuttleStockEntryId = existingParsedDetail.shuttleStockEntryId;
+    if (existingParsedDetail.shuttleStockTubeQty !== undefined && billDetailObj.shuttleStockTubeQty === undefined) billDetailObj.shuttleStockTubeQty = existingParsedDetail.shuttleStockTubeQty;
+    if (existingParsedDetail.shuttleStockPerTube !== undefined && billDetailObj.shuttleStockPerTube === undefined) billDetailObj.shuttleStockPerTube = existingParsedDetail.shuttleStockPerTube;
+  }
   billDetailObj.appliedCredits = appliedCredits;
   billDetailObj.startOfMonthCreditsTotal = startOfMonthCreditsTotal;
   billDetailObj.prevMonthCreditsTotal = prevMonthCreditsTotal;
@@ -2903,6 +3143,7 @@ function saveMonthlyFundTransactionsRecord(payload, editorEmail) {
     var signedOrAbs = entryType === 'ADJUSTMENT'
       ? (tx.type === 'EXPENSE' ? -Math.abs(tx.amount) : Math.abs(tx.amount))
       : Math.abs(tx.amount);
+    var qtyDelta = Math.round(Number(tx.shuttle_qty_delta || 0) || 0);
     var prevMeta = existingMetaById[tx.id];
     nextEntries.push({
       entry_id: tx.id,
@@ -2912,6 +3153,8 @@ function saveMonthlyFundTransactionsRecord(payload, editorEmail) {
       entry_type: entryType,
       category: tx.category,
       amount: signedOrAbs,
+      shuttle_qty_delta: qtyDelta,
+      member_id: String(tx.member_id || '').trim(),
       transfer_group_id: String(tx.transfer_group_id || ''),
       ref_month: String(tx.ref_month || ''),
       note: tx.note || '',
@@ -2972,11 +3215,14 @@ function transferBetweenFundsRecord(payload, editorEmail) {
     : date.slice(0, 7);
   var now = nowIso_();
   var groupId = generateId_('XFR');
-  var note = String(p.note || '').trim() || (
-    fromFundId === 'OPERATING_FUND'
-      ? 'Kết chuyển sang Quỹ Dự phòng CLB'
-      : 'Rút từ Quỹ Dự phòng sang Quỹ Sân tháng'
-  );
+  var FUND_NAMES = {
+    OPERATING_FUND: 'Quỹ Sân tháng',
+    RESERVE_FUND: 'Quỹ Dự phòng CLB',
+    DEPOSIT_FUND: 'Quỹ Cọc & Ký quỹ',
+    SHUTTLE_INVENTORY: 'Kho Cầu CLB',
+    DRINKING_EVENT_FUND: 'Quỹ Liên hoan / Nhậu'
+  };
+  var note = String(p.note || '').trim() || ('Kết chuyển ' + FUND_NAMES[fromFundId] + ' → ' + FUND_NAMES[toFundId]);
 
   ensureSheetExists_('Club_Fund_Ledger');
   appendObjects_('Club_Fund_Ledger', [
@@ -2988,6 +3234,8 @@ function transferBetweenFundsRecord(payload, editorEmail) {
       entry_type: 'TRANSFER_OUT',
       category: 'OTHER',
       amount: amount,
+      shuttle_qty_delta: 0,
+      member_id: '',
       transfer_group_id: groupId,
       ref_month: '',
       note: note,
@@ -3003,6 +3251,8 @@ function transferBetweenFundsRecord(payload, editorEmail) {
       entry_type: 'TRANSFER_IN',
       category: 'OTHER',
       amount: amount,
+      shuttle_qty_delta: 0,
+      member_id: '',
       transfer_group_id: groupId,
       ref_month: '',
       note: note,
@@ -3217,6 +3467,147 @@ function closeMonthRecord(payload, editorEmail) {
       status: 'CLOSED',
       created_by: editorEmail,
       closed_at: now,
+      updated_at: now
+    }]);
+  }
+
+  return getMonthlyBillData(targetMonth);
+}
+
+function updateMonthlyBillChecklistRecord(payload, editorEmail) {
+  var p = payload || {};
+  var targetMonth = String(p.month || todayDateStr_().slice(0, 7)).trim();
+  if (!/^\d{4}-\d{2}$/.test(targetMonth)) {
+    throw createAppError_('BAD_REQUEST', 'month phải đúng định dạng YYYY-MM.');
+  }
+  var now = nowIso_();
+  var settings = getSettingsMap();
+  var current = getMonthlyBillData(targetMonth);
+  var existingRows = getSheetObjects_('Monthly_Bills').filter(function (b) {
+    return String(b.month || '').trim() === targetMonth;
+  });
+  var existing = existingRows.length > 0 ? existingRows[0] : null;
+  var nextDetail = parseJsonSafe_(String((existing && existing.bill_detail) || current.bill.bill_detail || ''), {});
+  if (!nextDetail || typeof nextDetail !== 'object' || Array.isArray(nextDetail)) {
+    nextDetail = {};
+  }
+
+  if (p.venuePaid !== undefined) {
+    var nextPaid = Boolean(p.venuePaid);
+    nextDetail.venuePaid = nextPaid;
+    nextDetail.venuePaidAt = nextPaid ? now : '';
+    var defaultVenueAmt = Math.max(
+      0,
+      toInt_(existing ? existing.actual_cost : current.bill.actual_cost, 0) -
+        toInt_(existing ? existing.shuttle_tube_amount : current.bill.shuttle_tube_amount, 0)
+    );
+    if (p.venuePaidAmount !== undefined) {
+      nextDetail.venuePaidAmount = Math.max(0, toInt_(p.venuePaidAmount, 0));
+    } else if (nextPaid && nextDetail.venuePaidAmount === undefined) {
+      nextDetail.venuePaidAmount = defaultVenueAmt;
+    }
+  }
+
+  if (p.shuttleStockPurchased !== undefined) {
+    var nextPurchased = Boolean(p.shuttleStockPurchased);
+    var prevEntryId = String(nextDetail.shuttleStockEntryId || '').trim();
+    var entryId = prevEntryId || ('FLG_MSTOCK_' + targetMonth);
+    ensureSheetExists_('Club_Fund_Ledger');
+
+    if (nextPurchased) {
+      var perTubeRaw = p.shuttlesPerTube !== undefined ? p.shuttlesPerTube : settings.shuttles_per_tube;
+      var perTube = toInt_(perTubeRaw, 12) === 10 ? 10 : 12;
+      var tubesRaw = p.shuttleTubeQty !== undefined
+        ? p.shuttleTubeQty
+        : (existing && existing.shuttle_tube_qty ? existing.shuttle_tube_qty : (current.bill.shuttle_tube_qty || 4));
+      var tubes = Math.max(0, Number(tubesRaw) || 0);
+      var qtyDelta = Math.round(tubes * perTube);
+      var fallbackTubePrice = toInt_(existing ? existing.shuttle_tube_price : current.bill.shuttle_tube_price, 0) ||
+        Math.round(toInt_(settings.shuttle_price, 0) * perTube);
+      var defaultAmount = toInt_(existing ? existing.shuttle_tube_amount : current.bill.shuttle_tube_amount, 0) ||
+        Math.round(tubes * fallbackTubePrice);
+      var amount = Math.max(0, toInt_(p.shuttleStockAmount !== undefined ? p.shuttleStockAmount : defaultAmount, 0));
+
+      var today = todayDateStr_();
+      var dateRaw = String(p.date || '').trim();
+      var entryDate = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw)
+        ? dateRaw
+        : (today.slice(0, 7) === targetMonth ? today : (targetMonth + '-01'));
+      var noteText = String(p.note || '').trim() ||
+        ('Mua ' + tubes + ' ống cầu đầu tháng ' + targetMonth.slice(5, 7) + '/' + targetMonth.slice(0, 4) + ' (' + qtyDelta + ' cái)');
+
+      var prevRows = getOptionalSheetObjects_('Club_Fund_Ledger').filter(function (r) {
+        return String(r.entry_id || '').trim() === entryId;
+      });
+      var prevCreatedAt = (prevRows.length > 0 && prevRows[0].created_at) ? String(prevRows[0].created_at) : now;
+      var prevCreatedBy = (prevRows.length > 0 && prevRows[0].created_by) ? String(prevRows[0].created_by) : editorEmail;
+
+      deleteRowsByCondition_('Club_Fund_Ledger', function (row) {
+        return String(row.entry_id || '').trim() === entryId;
+      });
+      appendObjects_('Club_Fund_Ledger', [{
+        entry_id: entryId,
+        date: entryDate,
+        month: targetMonth,
+        fund_id: 'SHUTTLE_INVENTORY',
+        entry_type: 'EXPENSE',
+        category: 'SHUTTLE_PURCHASE',
+        amount: amount,
+        shuttle_qty_delta: qtyDelta,
+        member_id: '',
+        transfer_group_id: '',
+        ref_month: targetMonth,
+        note: noteText,
+        created_by: prevCreatedBy,
+        created_at: prevCreatedAt,
+        updated_at: now
+      }]);
+
+      nextDetail.shuttleStockPurchased = true;
+      nextDetail.shuttleStockPurchasedAt = now;
+      nextDetail.shuttleStockEntryId = entryId;
+      nextDetail.shuttleStockTubeQty = tubes;
+      nextDetail.shuttleStockPerTube = perTube;
+    } else {
+      if (entryId) {
+        deleteRowsByCondition_('Club_Fund_Ledger', function (row) {
+          return String(row.entry_id || '').trim() === entryId;
+        });
+      }
+      nextDetail.shuttleStockPurchased = false;
+      nextDetail.shuttleStockPurchasedAt = '';
+      nextDetail.shuttleStockEntryId = '';
+    }
+  }
+
+  var nextDetailStr = JSON.stringify(nextDetail);
+  if (existing) {
+    updateRowsByCondition_(
+      'Monthly_Bills',
+      function (row) { return String(row.month || '').trim() === targetMonth; },
+      function (row) {
+        row.bill_detail = nextDetailStr;
+        row.updated_at = now;
+        return row;
+      }
+    );
+  } else {
+    appendObjects_('Monthly_Bills', [{
+      month: targetMonth,
+      estimate: current.bill.estimate,
+      carry_in: current.bill.carry_in,
+      to_collect: current.bill.to_collect,
+      member_count: current.bill.member_count,
+      per_member: current.bill.per_member,
+      billed_total: current.bill.billed_total,
+      actual_cost: current.bill.actual_cost,
+      actual_cost_override: current.bill.actual_cost_override !== null && current.bill.actual_cost_override !== undefined ? current.bill.actual_cost_override : '',
+      guest_income: current.bill.guest_income,
+      carry_out: current.bill.carry_out,
+      bill_detail: nextDetailStr,
+      status: 'OPEN',
+      created_by: editorEmail,
+      closed_at: '',
       updated_at: now
     }]);
   }
@@ -3665,18 +4056,29 @@ function createSessionRecord(payload, editorEmail) {
   var venueType = sessionType === 'DRINKING' ? String(p.venueType || p.venue_type || 'RESTAURANT').trim().toUpperCase() : '';
   var unit = settings.rounding_unit || 1000;
 
+  var effectiveShuttleSource = costDetailObj && costDetailObj.shuttleSource ? String(costDetailObj.shuttleSource).trim() : '';
+  var isPureClubShuttle =
+    sessionType === 'BADMINTON' &&
+    billingMode === 'AD_HOC' &&
+    effectiveShuttleSource === 'CLUB_FUND' &&
+    courtAmount === 0 &&
+    otherAmount === 0 &&
+    shuttleAmount > 0;
+
   if (sessionType === 'BADMINTON') {
     if (billingMode === 'AD_HOC') {
       perPersonAmount = (attendeeIds.length > 0 && totalAmount > 0)
         ? Math.ceil(totalAmount / attendeeIds.length / unit) * unit
         : 0;
-      payerId = String(p.payerId || p.payer_id || treasurerId || '').trim();
+      payerId = isPureClubShuttle
+        ? (treasurerId || String(p.payerId || p.payer_id || '').trim())
+        : String(p.payerId || p.payer_id || treasurerId || '').trim();
       for (var i = 0; i < attendeeIds.length; i++) {
         var mId = attendeeIds[i];
         var member = membersMap[mId];
         if (!member) throw createAppError_('NOT_FOUND', 'Không tìm thấy thành viên ' + mId);
         var mType = member.type === 'GUEST' ? 'GUEST' : 'MAIN';
-        var isPaid = (mId === payerId) || Boolean(guestRes.paidImmediatelySet[mId]) || perPersonAmount === 0;
+        var isPaid = (!isPureClubShuttle && mId === payerId) || Boolean(guestRes.paidImmediatelySet[mId]) || perPersonAmount === 0;
 
         attendanceRows.push({
           attendance_id: generateId_('ATT') + '_' + i,
@@ -3984,9 +4386,20 @@ function updateSessionRecord(payload, editorEmail) {
   }
   var costDetailStr = updCostDetailObj ? JSON.stringify(updCostDetailObj) : (p.cost_detail !== undefined ? String(p.cost_detail) : oldSession.cost_detail);
   var unit = settings.rounding_unit || 1000;
+  var updShuttleSource = updCostDetailObj && updCostDetailObj.shuttleSource ? String(updCostDetailObj.shuttleSource).trim() : '';
+  var isPureClubShuttleUpdate =
+    sessionType === 'BADMINTON' &&
+    billingMode === 'AD_HOC' &&
+    updShuttleSource === 'CLUB_FUND' &&
+    courtAmount === 0 &&
+    otherAmount === 0 &&
+    shuttleAmount > 0;
 
   if (sessionType === 'BADMINTON') {
     if (billingMode === 'AD_HOC') {
+      if (isPureClubShuttleUpdate) {
+        payerId = treasurerId || payerId;
+      }
       perPersonAmount = (attendeeIds.length > 0 && totalAmount > 0)
         ? Math.ceil(totalAmount / attendeeIds.length / unit) * unit
         : 0;
@@ -3995,7 +4408,7 @@ function updateSessionRecord(payload, editorEmail) {
         var member = membersMap[mId];
         if (!member) throw createAppError_('NOT_FOUND', 'Không tìm thấy thành viên ' + mId);
         var mType = member.type === 'GUEST' ? 'GUEST' : 'MAIN';
-        var isPaid = (mId === payerId) || Boolean(guestRes.paidImmediatelySet[mId]) || perPersonAmount === 0;
+        var isPaid = (!isPureClubShuttleUpdate && mId === payerId) || Boolean(guestRes.paidImmediatelySet[mId]) || perPersonAmount === 0;
         attendanceRows.push({
           attendance_id: generateId_('ATT') + '_U_' + i,
           session_id: sessionId,
@@ -5328,6 +5741,8 @@ function exportRawTablesRecord(authInfo) {
         entry_type: normalizeFundLedgerEntryType_(r.entry_type, 'EXPENSE'),
         category: String(r.category || 'OTHER').trim().toUpperCase(),
         amount: toInt_(r.amount, 0),
+        shuttle_qty_delta: toInt_(r.shuttle_qty_delta, 0),
+        member_id: String(r.member_id || '').trim(),
         transfer_group_id: String(r.transfer_group_id || '').trim(),
         ref_month: String(r.ref_month || '').trim(),
         note: String(r.note || '').trim(),

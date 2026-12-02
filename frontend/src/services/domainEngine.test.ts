@@ -19,6 +19,7 @@ import {
   planSaveMonthlyFundTransactions,
   planTransferBetweenFunds,
   planUndoSettlement,
+  planUpdateMonthlyBillChecklist,
   planUpdateSession,
   planUpsertMember,
 } from './domainEngine';
@@ -752,9 +753,33 @@ describe('domainEngine - SheetService.gs Parity', () => {
     const dsAfter = applyMutationPlanToDataset(ds, createPlan);
     const decBill = buildMonthlyBillData(dsAfter, '2026-12');
     expect(decBill.bill.club_fund_shuttle_income).toBe(100000);
-    // carryIn=0, billed=0, guest=0, clubFundShuttleIncome=100k -> carry_out = 100k
+    expect(decBill.bill.club_fund_shuttle_collected).toBe(0);
+    // carryIn=0, billed=0, guest=0, clubFundShuttleIncome=100k -> carry_out = 100k (dự thu)
     expect(decBill.bill.carry_out).toBe(100000);
-    expect(decBill.bill.cash_balance).toBe(100000);
+    // cash_balance tính theo tiền mặt thực thu (cash-basis): chưa ai đóng nên = 0
+    expect(decBill.bill.cash_balance).toBe(0);
+
+    // Sau khi 3 người không phải chủ chi đóng đủ -> club_fund_shuttle_collected & cash_balance = 100k
+    const unpaidAttIds = createPlan.result.attendances
+      .filter((a) => !a.is_paid)
+      .map((a) => a.attendance_id);
+    const payPlan = planConfirmPayment(
+      dsAfter,
+      {
+        category: 'BADMINTON',
+        mode: 'ITEMS',
+        fromMemberId: 'MEM_001',
+        toMemberId: 'MEM_002',
+        attendanceIds: unpaidAttIds,
+        amount: 300000,
+        method: 'CASH',
+      },
+      'tuantrungky@gmail.com'
+    );
+    const dsPaid = applyMutationPlanToDataset(dsAfter, payPlan);
+    const decBillPaid = buildMonthlyBillData(dsPaid, '2026-12');
+    expect(decBillPaid.bill.club_fund_shuttle_collected).toBe(100000);
+    expect(decBillPaid.bill.cash_balance).toBe(100000);
   });
 
   it('Phase 1C & 1D: Sổ Thu/Chi quỹ khác bảo toàn khi phát hành bill, OVERTIME_PAID giảm overtime gợi ý tháng sau, và PAID_FROM_FUND không trừ hóa đơn tháng sau', () => {
@@ -1324,5 +1349,366 @@ describe('domainEngine - SheetService.gs Parity', () => {
     expect(dsAfterDel.fund_ledger).toHaveLength(0);
     expect(delPlan.result.fundSummary?.reserveBalance).toBe(0);
     expect(delPlan.result.bill.fund_transactions_net).toBe(0);
+  });
+
+  it('Sửa lỗi AD_HOC + CLUB_FUND sân 0đ: khóa creditor = Thủ quỹ, không cho người tạo miễn phí', () => {
+    const ds = createTestDataset();
+    ds.sessions = [];
+    ds.attendance = [];
+    ds.monthly_bills = [];
+    ds.monthly_dues = [];
+    ds.fund_ledger = [];
+    ds.settings.treasurer_member_id = 'MEM_001';
+
+    const createPlan = planCreateSession(
+      ds,
+      {
+        date: '2026-11-29',
+        type: 'BADMINTON',
+        title: 'Sân miễn phí dùng cầu Quỹ CLB',
+        totalAmount: 250000,
+        billingMode: 'AD_HOC',
+        payerId: 'MEM_002', // Cố tình truyền MEM_002 làm payer nhưng sân=0 -> phải ép về Thủ quỹ MEM_001
+        attendeeIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004', 'MEM_005'],
+        courtAmount: 0,
+        shuttleQty: 10,
+        shuttleAmount: 250000,
+        otherAmount: 0,
+        shuttleSource: 'CLUB_FUND',
+      },
+      'tuantrungky@gmail.com'
+    );
+
+    expect(createPlan.result.session.payer_id).toBe('MEM_001');
+    expect(createPlan.result.attendances).toHaveLength(5);
+    // Tất cả 5 người (kể cả MEM_001 và MEM_002) đều phải trả 50k (không ai is_paid = true free)
+    expect(createPlan.result.attendances.every((a) => !a.is_paid && a.net_amount === 50000)).toBe(true);
+    expect(createPlan.result.attendances.every((a) => a.creditor_id === 'MEM_001')).toBe(true);
+  });
+
+  it('Quỹ Giai đoạn 2: DEPOSIT_FUND (cọc TV & cọc sân), carry_over_credits & TREASURER_CLEARING cân bằng Ngân hàng', () => {
+    const ds = createTestDataset();
+    ds.sessions = [];
+    ds.attendance = [];
+    ds.monthly_bills = [];
+    ds.monthly_dues = [];
+    ds.settlements = [];
+    ds.fund_ledger = [];
+    ds.settings.treasurer_member_id = 'MEM_001';
+
+    // Tháng 12 phát hành hóa đơn và đóng 1 phần -> carry_over_credits = 150k, member MEM_002 đã đóng 500k
+    ds.monthly_bills = [
+      {
+        month: '2026-12',
+        estimate: 400000,
+        carry_in: 0,
+        to_collect: 400000,
+        member_count: 1,
+        per_member: 400000,
+        billed_total: 400000,
+        actual_cost: 400000,
+        logged_sessions_cost: 0,
+        is_projected_cost: false,
+        actual_cost_override: null,
+        guest_income: 0,
+        carry_out: 0,
+        status: 'OPEN',
+        created_by: 'tuantrungky@gmail.com',
+        closed_at: '',
+        updated_at: '2026-12-01T08:00:00+07:00',
+        carry_over_credits: JSON.stringify([
+          { member_id: 'MEM_003', member_name: 'Chung', amount: 150000, settlement_mode: 'CARRY_OVER' },
+        ]),
+      },
+    ];
+    ds.monthly_dues = [
+      {
+        due_id: 'DUE_DEC_2',
+        month: '2026-12',
+        member_id: 'MEM_002',
+        amount: 400000,
+        is_paid: true,
+        paid_at: '2026-12-02T09:00:00+07:00',
+        confirmed_by: 'tuantrungky@gmail.com',
+      },
+    ];
+    // Cọc TV +300k, Đặt cọc chủ sân -500k (tiền mặt DEPOSIT_FUND = -200k; Nợ TV=300k; Tài sản sân=500k)
+    ds.fund_ledger = [
+      {
+        entry_id: 'FL_DEP_1',
+        date: '2026-12-02',
+        month: '2026-12',
+        fund_id: 'DEPOSIT_FUND',
+        entry_type: 'INCOME',
+        category: 'MEMBER_DEPOSIT',
+        amount: 300000,
+        transfer_group_id: '',
+        ref_month: '',
+        member_id: 'MEM_004',
+        note: 'Nạp cọc TV',
+        created_by: 'tuantrungky@gmail.com',
+        created_at: '2026-12-02T08:00:00+07:00',
+        updated_at: '2026-12-02T08:00:00+07:00',
+      },
+      {
+        entry_id: 'FL_DEP_2',
+        date: '2026-12-03',
+        month: '2026-12',
+        fund_id: 'DEPOSIT_FUND',
+        entry_type: 'EXPENSE',
+        category: 'VENUE_DEPOSIT',
+        amount: 500000,
+        transfer_group_id: '',
+        ref_month: '',
+        note: 'Đặt cọc chủ sân',
+        created_by: 'tuantrungky@gmail.com',
+        created_at: '2026-12-03T08:00:00+07:00',
+        updated_at: '2026-12-03T08:00:00+07:00',
+      },
+    ];
+    // Trung chuyển Thủ quỹ: nhận hộ nhậu +250k chưa đối soát, ứng trả trước -100k chưa đối soát -> giữ +150k
+    ds.settlements = [
+      {
+        settlement_id: 'SET_CLR_IN',
+        from_member_id: 'MEM_002',
+        to_member_id: 'MEM_001',
+        amount: 250000,
+        settled_at: '2026-12-05T10:00:00+07:00',
+        method: 'VIETQR',
+        category: 'DRINKING',
+        source_attendance_ids: 'ATT_X',
+        source_ledger_ids: '',
+        is_reconciled: false,
+        transfer_content: 'TT_NH_1',
+        note: 'Thu hộ nhậu',
+        confirmed_by: 'tuantrungky@gmail.com',
+      },
+      {
+        settlement_id: 'SET_CLR_OUT',
+        from_member_id: 'MEM_001',
+        to_member_id: 'MEM_003',
+        amount: 100000,
+        settled_at: '2026-12-05T11:00:00+07:00',
+        method: 'VIETQR',
+        category: 'DRINKING',
+        source_attendance_ids: 'ATT_Y',
+        source_ledger_ids: '',
+        is_reconciled: false,
+        transfer_content: 'TT_NH_2',
+        note: 'Ứng trả nhậu',
+        confirmed_by: 'tuantrungky@gmail.com',
+      },
+    ];
+
+    const res = buildMonthlyBillData(ds, '2026-12');
+    const fs = res.fundSummary!;
+    // Operating cash = 400k thu - 400k chi = 0
+    expect(fs.operatingCashBalance).toBe(0);
+    expect(fs.depositFundNetCash).toBe(-200000);
+    expect(fs.memberDepositLiability).toBe(300000);
+    expect(fs.venueDepositAsset).toBe(500000);
+    expect(fs.carryOverCreditsLiability).toBe(150000);
+    expect(fs.clearingUnreconciledIn).toBe(250000);
+    expect(fs.clearingUnreconciledOut).toBe(100000);
+    expect(fs.clearingNetHeld).toBe(150000);
+    // expectedTreasurerBankCash = 0 + 0 - 200k + 0 + 0 + 150k = -50k
+    expect(fs.expectedTreasurerBankCash).toBe(-50000);
+    // totalClubNetWorth = -50k (bank) + 0 (recv) + 500k (venue deposit) - 300k (member dep) - 150k (carry_over) - 150k (clearing) = -150k
+    expect(fs.totalClubNetWorth).toBe(-150000);
+  });
+
+  it('Quỹ Giai đoạn 3: SHUTTLE_INVENTORY tự trừ tồn kho từ AD_HOC CLUB_FUND & DRINKING_EVENT_FUND tách riêng', () => {
+    const ds = createTestDataset();
+    ds.sessions = [];
+    ds.attendance = [];
+    ds.monthly_bills = [];
+    ds.monthly_dues = [];
+    ds.settlements = [];
+    ds.fund_ledger = [];
+    ds.settings.treasurer_member_id = 'MEM_001';
+
+    // Mua 6 ống cầu (72 quả) hết 1.800.000đ (25k/quả) + Nạp Quỹ Liên hoan 500k
+    const savePlan = planSaveMonthlyFundTransactions(
+      ds,
+      {
+        month: '2026-12',
+        transactions: [
+          {
+            id: 'FND_INV_1',
+            date: '2026-12-01',
+            type: 'EXPENSE',
+            entry_type: 'EXPENSE',
+            fund_id: 'SHUTTLE_INVENTORY',
+            category: 'SHUTTLE_PURCHASE',
+            amount: 1800000,
+            shuttle_qty_delta: 72,
+            note: 'Mua 6 ống cầu T12',
+          },
+          {
+            id: 'FND_DRK_1',
+            date: '2026-12-04',
+            type: 'INCOME',
+            entry_type: 'INCOME',
+            fund_id: 'DRINKING_EVENT_FUND',
+            category: 'DRINKING_SURPLUS',
+            amount: 500000,
+            note: 'Thu quỹ tất niên',
+          },
+        ],
+      },
+      'tuantrungky@gmail.com'
+    );
+    let dsState = applyMutationPlanToDataset(ds, savePlan);
+
+    // Đánh lẻ dùng 4 quả cầu Quỹ nhóm -> tồn kho phải tự giảm 72 - 4 = 68 quả
+    const sesPlan = planCreateSession(
+      dsState,
+      {
+        date: '2026-12-06',
+        type: 'BADMINTON',
+        title: 'Đánh lẻ trừ kho',
+        totalAmount: 400000,
+        billingMode: 'AD_HOC',
+        payerId: 'MEM_002',
+        attendeeIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004'],
+        courtAmount: 300000,
+        shuttleQty: 4,
+        shuttleAmount: 100000,
+        otherAmount: 0,
+        shuttleSource: 'CLUB_FUND',
+      },
+      'tuantrungky@gmail.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, sesPlan);
+
+    const dec = buildMonthlyBillData(dsState, '2026-12');
+    const fs = dec.fundSummary!;
+    expect(fs.shuttleInventoryCashNet).toBe(-1800000);
+    expect(fs.shuttleInventoryQty).toBe(68);
+    expect(fs.shuttleInventoryAvgPrice).toBe(25000);
+    expect(fs.shuttleInventoryValue).toBe(68 * 25000);
+    expect(fs.drinkingEventBalance).toBe(500000);
+    // Quỹ Liên hoan & Kho cầu không lẫn vào carry_out Quỹ Sân
+    expect(dec.bill.carry_out).toBe(100000);
+    // expectedBank = 0 (operatingCashBalance) + 0 (reserve) + 0 (deposit) - 1800k (kho) + 500k (nhậu) = -1300k
+    expect(fs.expectedTreasurerBankCash).toBe(-1300000);
+  });
+
+  it('Chính sách #1 & #2: planUpdateMonthlyBillChecklist chống trừ trùng khi mua cầu đầu tháng & MONTHLY trừ Kho cầu (10/12 cái)', () => {
+    const ds = createTestDataset();
+    ds.sessions = [];
+    ds.attendance = [];
+    ds.monthly_bills = [];
+    ds.monthly_dues = [];
+    ds.settlements = [];
+    ds.fund_ledger = [];
+    ds.settings.treasurer_member_id = 'MEM_001';
+    ds.settings.shuttles_per_tube = 10;
+
+    // Phát hành hóa đơn T12: 2.000k tiền sân + 4 ống cầu (300k/ống = 1.200k) -> tổng 3.200k cho 4 MAIN = 800k/người
+    const issuePlan = planIssueMonthlyBill(
+      ds,
+      {
+        month: '2026-12',
+        estimate: 3200000,
+        courtFee: 2000000,
+        shuttleTubeQty: 4,
+        shuttleTubePrice: 300000,
+        shuttleTubeAmount: 1200000,
+        memberIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004'],
+      },
+      'tuantrungky@gmail.com'
+    );
+    let dsState = applyMutationPlanToDataset(ds, issuePlan);
+
+    // Đánh dấu 4/4 MAIN đã đóng đủ 3.200k
+    for (const d of issuePlan.result.dues) {
+      const p = planMarkDuePaid(dsState, { dueId: d.due_id, isPaid: true }, 'tuantrungky@gmail.com');
+      dsState = applyMutationPlanToDataset(dsState, p);
+    }
+
+    // Check 1: bật shuttleStockPurchased=true (chưa trả chủ sân) -> nhập 40 cái (4 ống × 10) & trừ 1.200k ở SHUTTLE_INVENTORY
+    const stockCheckPlan = planUpdateMonthlyBillChecklist(
+      dsState,
+      { month: '2026-12', shuttleStockPurchased: true },
+      'tuantrungky@gmail.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, stockCheckPlan);
+    let billData = buildMonthlyBillData(dsState, '2026-12');
+    expect(billData.fundSummary?.shuttleInventoryQty).toBe(40);
+    expect(billData.fundSummary?.shuttleInventoryCashNet).toBe(-1200000);
+    expect(billData.bill.cash_balance).toBe(3200000); // Chưa bấm Đã trả chủ sân
+    expect(billData.fundSummary?.expectedTreasurerBankCash).toBe(2000000); // 3.200k - 1.200k = 2.000k tiền sân giữ trả chủ sân
+
+    // Check 2: bật venuePaid=true -> Ví 1 trừ đúng 2.000k tiền sân -> TK Ngân hàng = 0đ (khớp hoàn hảo, không trừ trùng 1.200k)
+    const venueCheckPlan = planUpdateMonthlyBillChecklist(
+      dsState,
+      { month: '2026-12', venuePaid: true },
+      'tuantrungky@gmail.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, venueCheckPlan);
+    billData = buildMonthlyBillData(dsState, '2026-12');
+    expect(billData.bill.cash_balance).toBe(1200000); // 3.200k - 2.000k (tiền sân)
+    expect(billData.fundSummary?.expectedTreasurerBankCash).toBe(0); // +1.200k - 1.200k = 0đ
+    expect(billData.bill.carry_out).toBe(0);
+
+    // Check 3: buổi cố định MONTHLY dùng 6 cái cầu từ Kho (CLUB_FUND) -> tồn kho giảm còn 40 - 6 = 34 cái
+    const monthlySesPlan = planCreateSession(
+      dsState,
+      {
+        date: '2026-12-08',
+        type: 'BADMINTON',
+        title: 'Buổi cố định T12',
+        totalAmount: 0,
+        billingMode: 'MONTHLY',
+        attendeeIds: ['MEM_001', 'MEM_002'],
+        shuttleQty: 6,
+        shuttleSource: 'CLUB_FUND',
+        costDetail: {
+          courtLines: [],
+          shuttlePrice: 30000,
+          courtOverride: false,
+          shuttleOverride: false,
+          totalOverride: false,
+          shuttleSource: 'CLUB_FUND',
+          shuttleUnit: 'PIECE',
+          shuttlesPerTube: 10,
+        },
+      },
+      'tuantrungky@gmail.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, monthlySesPlan);
+    billData = buildMonthlyBillData(dsState, '2026-12');
+    expect(billData.fundSummary?.shuttleInventoryQty).toBe(34);
+
+    // Check 4: thành viên góp thêm 1 ống (10 cái) -> tồn kho tự cộng lên 44 cái
+    const contribPlan = planSaveMonthlyContributions(
+      dsState,
+      {
+        month: '2026-12',
+        contributions: [
+          {
+            id: 'CNT_T12_1',
+            member_id: 'MEM_002',
+            tube_qty: 1,
+            unit_price: 300000,
+            contribution_timing: 'PREV_MONTH',
+            settlement_mode: 'DEDUCT_NEXT_BILL',
+          },
+        ],
+      },
+      'tuantrungky@gmail.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, contribPlan);
+    billData = buildMonthlyBillData(dsState, '2026-12');
+    expect(billData.fundSummary?.shuttleInventoryQty).toBe(44);
+
+    // Check 5: Chốt tháng CLOSED vẫn không trừ trùng 1.200k cầu trong expectedTreasurerBankCash
+    const closePlan = planCloseMonth(dsState, { month: '2026-12' }, 'tuantrungky@gmail.com');
+    dsState = applyMutationPlanToDataset(dsState, closePlan);
+    const closedBillData = buildMonthlyBillData(dsState, '2026-12');
+    expect(closedBillData.bill.status).toBe('CLOSED');
+    expect(closedBillData.fundSummary?.expectedTreasurerBankCash).toBe(0);
+    expect(closedBillData.bill.carry_out).toBe(0);
   });
 });

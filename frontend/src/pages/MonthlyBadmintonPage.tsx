@@ -1,7 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ArrowRightLeft,
   Calculator,
   Check,
   CheckCircle2,
@@ -9,11 +8,9 @@ import {
   ChevronRight,
   Clock,
   Copy,
-  History,
   Loader2,
   Lock,
   PackagePlus,
-  PiggyBank,
   Plus,
   QrCode,
   Receipt,
@@ -27,14 +24,23 @@ import { CloseMonthModal } from '../components/monthly/CloseMonthModal';
 import { IssueMonthlyBillModal } from '../components/monthly/IssueMonthlyBillModal';
 import { MonthlyContributionsModal } from '../components/monthly/MonthlyContributionsModal';
 import { MonthlyFundTransactionsModal } from '../components/monthly/MonthlyFundTransactionsModal';
+import { ShuttleRestockModal } from '../components/monthly/ShuttleRestockModal';
 import { TransferFundsModal } from '../components/monthly/TransferFundsModal';
+import { TreasurerBalanceCard } from '../components/monthly/TreasurerBalanceCard';
 import { OverdueBadge } from '../components/OverdueBadge';
 import type { VietQRModalData } from '../components/VietQRModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
-import { confirmPayment, deleteFundLedgerEntry, markDuePaid } from '../services/api';
+import {
+  confirmPayment,
+  deleteFundLedgerEntry,
+  markDuePaid,
+  updateMonthlyBillChecklist,
+} from '../services/api';
 import type {
   BootstrapData,
+  ClubFundTransaction,
+  FundAccountId,
   GuestStatItem,
   GuestStatsData,
   Member,
@@ -87,12 +93,15 @@ export function MonthlyBadmintonPage({
   const [issueOpen, setIssueOpen] = useState(false);
   const [contribOpen, setContribOpen] = useState(false);
   const [fundTxOpen, setFundTxOpen] = useState(false);
+  const [fundTxInitialDraft, setFundTxInitialDraft] = useState<ClubFundTransaction | null>(null);
+  const [restockOpen, setRestockOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
   const [closeOpen, setCloseOpen] = useState(false);
   const [showReserveHistory, setShowReserveHistory] = useState(false);
-  const [fundFilter, setFundFilter] = useState<'ALL' | 'OPERATING_FUND' | 'RESERVE_FUND'>('ALL');
+  const [fundFilter, setFundFilter] = useState<'ALL' | FundAccountId>('ALL');
 
   const settings = bootstrap?.settings;
+  const shuttlesPerTube = settings?.shuttles_per_tube === 10 ? 10 : 12;
   const members = bootstrap?.members || [];
   const treasurer: Member | undefined = useMemo(
     () => members.find((m) => m.member_id === settings?.treasurer_member_id),
@@ -115,12 +124,27 @@ export function MonthlyBadmintonPage({
         newMemberIds?: string[];
         perNewMember?: number;
         perOldMember?: number;
+        venuePaid?: boolean;
+        venuePaidAt?: string;
+        venuePaidAmount?: number;
+        shuttleStockPurchased?: boolean;
+        shuttleStockPurchasedAt?: string;
+        shuttleStockEntryId?: string;
+        shuttleStockTubeQty?: number;
+        shuttleStockPerTube?: number;
       };
     } catch {
       return null;
     }
   }, [bill?.bill_detail]);
-  const fundTransactions = useMemo(() => monthlyBill?.fundTransactions || [], [monthlyBill]);
+  const fundTransactions = useMemo(() => {
+    const all = monthlyBill?.fundTransactions || [];
+    if (isEditor) return all;
+    // Chính sách #6: chênh lệch dư/âm nhỏ của Nhậu (DRINKING_EVENT_FUND / OTHER) chỉ Editor thấy
+    return all.filter(
+      (t) => !(t.fund_id === 'DRINKING_EVENT_FUND' && t.category === 'OTHER')
+    );
+  }, [monthlyBill, isEditor]);
   const fundSummary = monthlyBill?.fundSummary;
   const reserveLedgerEntries = monthlyBill?.reserveLedgerEntries || [];
   const filteredFundTransactions = useMemo(() => {
@@ -224,6 +248,64 @@ export function MonthlyBadmintonPage({
       await deleteFundLedgerEntry(idToken, entryId, activeMonth);
       await onRefreshAll();
       toast.success('Đã xóa bút toán quỹ.');
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleToggleChecklist = async (patch: {
+    venuePaid?: boolean;
+    shuttleStockPurchased?: boolean;
+  }) => {
+    if (!isEditor || !idToken || busyKey) return;
+    const key = patch.venuePaid !== undefined ? 'CHECK_VENUE' : 'CHECK_SHUTTLE';
+    setBusyKey(key);
+    try {
+      const tubes = bill?.shuttle_tube_qty && bill.shuttle_tube_qty > 0 ? bill.shuttle_tube_qty : 4;
+      const defaultTubePrice =
+        (bill?.shuttle_tube_price ?? 0) ||
+        Math.round((settings?.shuttle_price || 25000) * shuttlesPerTube);
+      const stockAmount =
+        (bill?.shuttle_tube_amount ?? 0) > 0
+          ? bill!.shuttle_tube_amount!
+          : Math.round(tubes * defaultTubePrice);
+
+      await updateMonthlyBillChecklist(idToken, {
+        month: activeMonth,
+        ...(patch.venuePaid !== undefined
+          ? {
+              venuePaid: patch.venuePaid,
+              venuePaidAmount: Math.max(
+                0,
+                (bill?.actual_cost ?? 0) - (bill?.shuttle_tube_amount ?? 0)
+              ),
+            }
+          : {}),
+        ...(patch.shuttleStockPurchased !== undefined
+          ? {
+              shuttleStockPurchased: patch.shuttleStockPurchased,
+              shuttleTubeQty: tubes,
+              shuttlesPerTube,
+              shuttleStockAmount: stockAmount,
+            }
+          : {}),
+      });
+      await onRefreshAll();
+      if (patch.venuePaid !== undefined) {
+        toast.success(
+          patch.venuePaid
+            ? 'Đã xác nhận trả tiền thuê sân cho chủ sân.'
+            : 'Đã bỏ đánh dấu trả tiền chủ sân.'
+        );
+      } else {
+        toast.success(
+          patch.shuttleStockPurchased
+            ? `Đã ghi nhận mua ${tubes} ống (${Math.round(tubes * shuttlesPerTube)} cái) vào Kho cầu CLB.`
+            : 'Đã bỏ đánh dấu mua cầu đầu tháng khỏi Kho cầu.'
+        );
+      }
     } catch (err) {
       handleApiError(err);
     } finally {
@@ -462,148 +544,191 @@ export function MonthlyBadmintonPage({
             )}
 
             {isEditor && (
-              <div className="flex gap-2 pt-1 flex-wrap">
-                <button
-                  type="button"
-                  onClick={openIssueModal}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#113b66] hover:bg-[#174676] text-white text-xs font-bold cursor-pointer"
-                >
-                  <Calculator className="w-4 h-4" />
-                  <span>{dues.length > 0 ? 'Sửa / Chia lại tháng' : 'Phát hành hóa đơn tháng'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleOpenCloseModal}
-                  className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>Chốt tháng</span>
-                </button>
-              </div>
-            )}
-          </section>
-
-          {/* Card Quỹ Dự phòng & Sinh hoạt CLB (Tách riêng khỏi Quỹ Sân tháng) */}
-          <section className="bg-white rounded-2xl border border-violet-200 p-4 space-y-3 shadow-xs">
-            <div className="flex items-start justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-xl bg-violet-50 text-violet-700 flex items-center justify-center shrink-0">
-                  <PiggyBank className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Quỹ Dự phòng &amp; Sinh hoạt CLB
-                  </h3>
-                  <p className="text-[11px] text-slate-500">
-                    Tích lũy xuyên tháng — không tự trừ vào tiền sân hàng tháng
+              <div className="space-y-2.5 pt-1">
+                {/* Checklist tiền mặt đầu tháng (Chính sách #1) */}
+                <div className="rounded-xl bg-slate-50/80 border border-dashed border-slate-300 p-2.5 space-y-1.5">
+                  <p className="text-[11px] font-bold text-slate-600 uppercase tracking-wide">
+                    Checklist tiền mặt đầu tháng (Thủ quỹ)
                   </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {reserveLedgerEntries.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowReserveHistory((v) => !v)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
-                  >
-                    <History className="w-3.5 h-3.5" />
-                    <span>{showReserveHistory ? 'Ẩn lịch sử' : `Lịch sử (${reserveLedgerEntries.length})`}</span>
-                  </button>
-                )}
-                {isEditor && (
-                  <button
-                    type="button"
-                    onClick={() => setTransferOpen(true)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-xs font-bold cursor-pointer"
-                  >
-                    <ArrowRightLeft className="w-3.5 h-3.5" />
-                    <span>Chuyển quỹ</span>
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div className="rounded-xl bg-violet-50/80 border border-violet-200 p-2.5">
-                <p className="text-violet-800">Số dư Quỹ Dự phòng</p>
-                <p
-                  className={`text-base font-extrabold mt-0.5 ${
-                    (fundSummary?.reserveBalance ?? 0) >= 0 ? 'text-violet-800' : 'text-rose-600'
-                  }`}
-                >
-                  {formatVND(fundSummary?.reserveBalance ?? 0)}
-                </p>
-                <p className="text-[10px] text-violet-700 mt-0.5">
-                  T.{activeMonth.slice(5, 7)}: Thu +{formatVND(fundSummary?.reserveMonthIncome ?? 0)} • Chi −
-                  {formatVND(fundSummary?.reserveMonthExpense ?? 0)}
-                </p>
-              </div>
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-2.5">
-                <p className="text-slate-600">Tổng tiền mặt cả CLB</p>
-                <p
-                  className={`text-base font-extrabold mt-0.5 ${
-                    (fundSummary?.totalClubCashBalance ?? 0) >= 0
-                      ? 'text-slate-900'
-                      : 'text-rose-600'
-                  }`}
-                >
-                  {formatVND(fundSummary?.totalClubCashBalance ?? 0)}
-                </p>
-                <p className="text-[10px] text-slate-500 mt-0.5">
-                  Sân thực có {formatVND(fundSummary?.operatingCashBalance ?? bill?.cash_balance ?? 0)} + Dự phòng{' '}
-                  {formatVND(fundSummary?.reserveBalance ?? 0)}
-                </p>
-              </div>
-            </div>
-
-            {showReserveHistory && reserveLedgerEntries.length > 0 && (
-              <div className="space-y-1.5 pt-1 border-t border-slate-100">
-                <p className="text-[11px] font-bold text-slate-600">
-                  Biến động Quỹ Dự phòng CLB gần đây
-                </p>
-                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
-                  {reserveLedgerEntries.map((entry) => {
-                    const isPositive =
-                      entry.entry_type === 'INCOME' ||
-                      entry.entry_type === 'TRANSFER_IN' ||
-                      (entry.entry_type === 'ADJUSTMENT' && entry.amount >= 0);
-                    return (
-                      <div
-                        key={entry.entry_id}
-                        className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-semibold text-slate-900 truncate">
-                              {entry.note || 'Bút toán Quỹ Dự phòng'}
-                            </span>
-                            {(entry.entry_type === 'TRANSFER_IN' ||
-                              entry.entry_type === 'TRANSFER_OUT') && (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-100 text-violet-800">
-                                Kết chuyển
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[10px] text-slate-500">
-                            {formatShortDateVN(entry.date)} • Tháng {entry.month.slice(5, 7)}/{entry.month.slice(0, 4)}
-                          </p>
-                        </div>
-                        <span
-                          className={`font-extrabold shrink-0 ${
-                            isPositive ? 'text-emerald-700' : 'text-rose-700'
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(busyKey)}
+                      onClick={() =>
+                        void handleToggleChecklist({
+                          venuePaid: !Boolean(parsedBillDetail?.venuePaid),
+                        })
+                      }
+                      className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-60 ${
+                        parsedBillDetail?.venuePaid
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-800'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0 truncate">
+                        <CheckCircle2
+                          className={`w-4 h-4 shrink-0 ${
+                            parsedBillDetail?.venuePaid ? 'text-emerald-600' : 'text-slate-400'
                           }`}
-                        >
-                          {isPositive ? '+' : '-'}
-                          {formatVND(Math.abs(entry.amount))}
+                        />
+                        <span className="truncate">
+                          {parsedBillDetail?.venuePaid ? 'Đã trả tiền chủ sân' : 'Đánh dấu: Đã trả chủ sân'}
                         </span>
-                      </div>
-                    );
-                  })}
+                      </span>
+                      <span className="text-[11px] font-extrabold shrink-0">
+                        {formatVND(
+                          parsedBillDetail?.venuePaidAmount ??
+                            Math.max(0, (bill?.actual_cost ?? 0) - (bill?.shuttle_tube_amount ?? 0))
+                        )}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={Boolean(busyKey)}
+                      onClick={() =>
+                        void handleToggleChecklist({
+                          shuttleStockPurchased: !Boolean(parsedBillDetail?.shuttleStockPurchased),
+                        })
+                      }
+                      className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border text-xs font-bold transition cursor-pointer disabled:opacity-60 ${
+                        parsedBillDetail?.shuttleStockPurchased
+                          ? 'bg-teal-50 border-teal-300 text-teal-900'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0 truncate">
+                        <CheckCircle2
+                          className={`w-4 h-4 shrink-0 ${
+                            parsedBillDetail?.shuttleStockPurchased
+                              ? 'text-teal-600'
+                              : 'text-slate-400'
+                          }`}
+                        />
+                        <span className="truncate">
+                          {parsedBillDetail?.shuttleStockPurchased
+                            ? `Đã nhập Kho (${bill?.shuttle_tube_qty || parsedBillDetail?.shuttleStockTubeQty || 4} ống)`
+                            : `Đã mua cầu vào Kho (${bill?.shuttle_tube_qty || 4} ống)`}
+                        </span>
+                      </span>
+                      <span className="text-[11px] font-extrabold shrink-0">
+                        {formatVND(bill?.shuttle_tube_amount ?? 0)}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={openIssueModal}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-[#113b66] hover:bg-[#174676] text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Calculator className="w-4 h-4" />
+                    <span>{dues.length > 0 ? 'Sửa / Chia lại tháng' : 'Phát hành hóa đơn tháng'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenCloseModal}
+                    className="inline-flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Chốt tháng</span>
+                  </button>
                 </div>
               </div>
             )}
           </section>
+
+          {/* Card Bảng Cân Đối 5 Quỹ CLB & Số dư kỳ vọng TK Thủ quỹ */}
+          {fundSummary && (
+            <section className="space-y-2.5">
+              <TreasurerBalanceCard
+                fundSummary={fundSummary}
+                activeMonth={activeMonth}
+                isEditor={isEditor}
+                shuttlesPerTube={shuttlesPerTube}
+                onOpenTransfer={() => setTransferOpen(true)}
+                onOpenReserveHistory={() => setShowReserveHistory((v) => !v)}
+                onOpenFundTx={() => {
+                  setFundTxInitialDraft(null);
+                  setFundTxOpen(true);
+                }}
+                onOpenRestock={() => setRestockOpen(true)}
+                onOpenDrinkingVariance={() => {
+                  setFundTxInitialDraft({
+                    id: `FND_${Date.now()}`,
+                    date: todayStr.startsWith(activeMonth) ? todayStr : `${activeMonth}-01`,
+                    type: 'INCOME',
+                    entry_type: 'ADJUSTMENT',
+                    fund_id: 'DRINKING_EVENT_FUND',
+                    category: 'OTHER',
+                    amount: 0,
+                    shuttle_qty_delta: 0,
+                    member_id: '',
+                    note: 'Chênh lệch dư/âm nhỏ buổi Nhậu',
+                  });
+                  setFundTxOpen(true);
+                }}
+              />
+
+              {showReserveHistory && reserveLedgerEntries.length > 0 && (
+                <div className="bg-white rounded-2xl border border-violet-200 p-3.5 space-y-1.5 shadow-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold text-slate-700">
+                      Biến động Quỹ Dự phòng CLB gần đây ({reserveLedgerEntries.length})
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowReserveHistory(false)}
+                      className="text-[11px] font-semibold text-violet-700 hover:underline cursor-pointer"
+                    >
+                      Thu gọn
+                    </button>
+                  </div>
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                    {reserveLedgerEntries.map((entry) => {
+                      const isPositive =
+                        entry.entry_type === 'INCOME' ||
+                        entry.entry_type === 'TRANSFER_IN' ||
+                        (entry.entry_type === 'ADJUSTMENT' && entry.amount >= 0);
+                      return (
+                        <div
+                          key={entry.entry_id}
+                          className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-semibold text-slate-900 truncate">
+                                {entry.note || 'Bút toán Quỹ Dự phòng'}
+                              </span>
+                              {(entry.entry_type === 'TRANSFER_IN' ||
+                                entry.entry_type === 'TRANSFER_OUT') && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-100 text-violet-800">
+                                  Kết chuyển
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[10px] text-slate-500">
+                              {formatShortDateVN(entry.date)} • Tháng {entry.month.slice(5, 7)}/{entry.month.slice(0, 4)}
+                            </p>
+                          </div>
+                          <span
+                            className={`font-extrabold shrink-0 ${
+                              isPositive ? 'text-emerald-700' : 'text-rose-700'
+                            }`}
+                          >
+                            {isPositive ? '+' : '-'}
+                            {formatVND(Math.abs(entry.amount))}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Card Người góp ống cầu trong tháng (tự trừ vào đầu tháng tới) */}
           <section className="bg-white rounded-2xl border border-amber-200/90 p-4 space-y-2.5 shadow-xs">
@@ -613,9 +738,16 @@ export function MonthlyBadmintonPage({
                   <PackagePlus className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Người góp ống cầu trong {formatMonthLabel(activeMonth)}
-                  </h3>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Người góp ống cầu trong {formatMonthLabel(activeMonth)}
+                    </h3>
+                    {contributions.length > 0 && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                        {contributions.length} khoản • {formatVND(totalContribAmount)}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-500">
                     Tự động trừ vào tiền đóng đầu tháng tới của người góp (giá tùy nhập)
                   </p>
@@ -698,9 +830,16 @@ export function MonthlyBadmintonPage({
                   <Wallet className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Sổ Thu / Chi quỹ ({formatMonthLabel(activeMonth)})
-                  </h3>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-bold text-slate-900">
+                      Sổ Thu / Chi quỹ ({formatMonthLabel(activeMonth)})
+                    </h3>
+                    {fundTransactions.length > 0 && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-100 text-sky-800">
+                        {fundTransactions.length} bút toán
+                      </span>
+                    )}
+                  </div>
                   <p className="text-[11px] text-slate-500">
                     Bánh sinh nhật, giao lưu, kết chuyển quỹ &amp; các khoản thu/chi khác
                   </p>
@@ -723,43 +862,77 @@ export function MonthlyBadmintonPage({
               <div className="flex items-center gap-1.5 flex-wrap">
                 {(
                   [
-                    { id: 'ALL', label: `Tất cả (${fundTransactions.length})` },
+                    { id: 'ALL' as const, label: `Tất cả (${fundTransactions.length})` },
                     {
-                      id: 'OPERATING_FUND',
-                      label: `Quỹ Sân (${
+                      id: 'OPERATING_FUND' as const,
+                      label: `1. Sân tháng (${
                         fundTransactions.filter((t) => (t.fund_id || 'OPERATING_FUND') === 'OPERATING_FUND')
                           .length
                       })`,
                     },
                     {
-                      id: 'RESERVE_FUND',
-                      label: `Quỹ Dự phòng (${
+                      id: 'RESERVE_FUND' as const,
+                      label: `2. Dự phòng (${
                         fundTransactions.filter((t) => t.fund_id === 'RESERVE_FUND').length
                       })`,
                     },
+                    {
+                      id: 'DEPOSIT_FUND' as const,
+                      label: `3. Cọc (${
+                        fundTransactions.filter((t) => t.fund_id === 'DEPOSIT_FUND').length
+                      })`,
+                    },
+                    {
+                      id: 'SHUTTLE_INVENTORY' as const,
+                      label: `4. Kho cầu (${
+                        fundTransactions.filter((t) => t.fund_id === 'SHUTTLE_INVENTORY').length
+                      })`,
+                    },
+                    {
+                      id: 'DRINKING_EVENT_FUND' as const,
+                      label: `5. Liên hoan (${
+                        fundTransactions.filter((t) => t.fund_id === 'DRINKING_EVENT_FUND').length
+                      })`,
+                    },
                   ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setFundFilter(opt.id)}
-                    className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition cursor-pointer ${
-                      fundFilter === opt.id
-                        ? 'bg-slate-900 text-white'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+                )
+                  .filter((opt) => opt.id === 'ALL' || !opt.label.endsWith('(0)'))
+                  .map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setFundFilter(opt.id)}
+                      className={`px-2.5 py-1 rounded-full text-[11px] font-bold transition cursor-pointer ${
+                        fundFilter === opt.id
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
               </div>
             )}
 
             {(bill?.club_fund_shuttle_income ?? 0) > 0 && (
               <div className="flex items-center justify-between gap-2 rounded-xl bg-emerald-50/70 border border-emerald-200 px-3 py-2 text-xs">
-                <span className="font-semibold text-emerald-900">
-                  Thu tiền cầu Quỹ nhóm từ các buổi phát sinh trong tháng
-                </span>
+                <div>
+                  <span className="font-semibold text-emerald-900">
+                    Thu tiền cầu Quỹ nhóm từ các buổi phát sinh trong tháng
+                  </span>
+                  {(bill?.club_fund_shuttle_collected ?? 0) !== (bill?.club_fund_shuttle_income ?? 0) && (
+                    <p className="text-[10px] text-emerald-800 mt-0.5">
+                      Đã thực thu tiền mặt: {formatVND(bill?.club_fund_shuttle_collected ?? 0)} · Chờ thu:{' '}
+                      {formatVND(
+                        Math.max(
+                          0,
+                          (bill?.club_fund_shuttle_income ?? 0) -
+                            (bill?.club_fund_shuttle_collected ?? 0)
+                        )
+                      )}
+                    </p>
+                  )}
+                </div>
                 <span className="font-extrabold text-emerald-700 shrink-0">
                   +{formatVND(bill?.club_fund_shuttle_income ?? 0)}
                 </span>
@@ -775,7 +948,19 @@ export function MonthlyBadmintonPage({
                 {filteredFundTransactions.map((tx) => {
                   const isTransfer =
                     tx.entry_type === 'TRANSFER_IN' || tx.entry_type === 'TRANSFER_OUT';
-                  const isReserve = tx.fund_id === 'RESERVE_FUND';
+                  const fId = tx.fund_id || 'OPERATING_FUND';
+                  const fundBadge =
+                    fId === 'RESERVE_FUND'
+                      ? { label: 'Dự phòng', cls: 'bg-violet-100 text-violet-800' }
+                      : fId === 'DEPOSIT_FUND'
+                      ? { label: 'Quỹ Cọc', cls: 'bg-amber-100 text-amber-800' }
+                      : fId === 'SHUTTLE_INVENTORY'
+                      ? { label: 'Kho Cầu', cls: 'bg-teal-100 text-teal-800' }
+                      : fId === 'DRINKING_EVENT_FUND'
+                      ? { label: 'Liên hoan', cls: 'bg-rose-100 text-rose-800' }
+                      : { label: 'Quỹ Sân', cls: 'bg-sky-100 text-sky-800' };
+                  const qtyDelta = Math.round(Number(tx.shuttle_qty_delta) || 0);
+                  const txMemberName = tx.member_id ? membersMap.get(tx.member_id)?.name : undefined;
                   return (
                     <div
                       key={tx.id}
@@ -790,15 +975,19 @@ export function MonthlyBadmintonPage({
                           <p className="font-bold text-slate-900 truncate">
                             {tx.note || (tx.type === 'INCOME' ? 'Thu quỹ' : 'Chi quỹ')}
                           </p>
-                          <span
-                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
-                              isReserve
-                                ? 'bg-violet-100 text-violet-800'
-                                : 'bg-sky-100 text-sky-800'
-                            }`}
-                          >
-                            {isReserve ? 'Dự phòng' : 'Quỹ Sân'}
+                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${fundBadge.cls}`}>
+                            {fundBadge.label}
                           </span>
+                          {qtyDelta !== 0 && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800">
+                              {qtyDelta > 0 ? `+${qtyDelta}` : qtyDelta} quả cầu
+                            </span>
+                          )}
+                          {txMemberName && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800">
+                              {txMemberName}
+                            </span>
+                          )}
                           {isTransfer && (
                             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">
                               Kết chuyển
@@ -1172,7 +1361,26 @@ export function MonthlyBadmintonPage({
         <MonthlyFundTransactionsModal
           activeMonth={activeMonth}
           transactions={fundTransactions}
-          onClose={() => setFundTxOpen(false)}
+          members={members}
+          initialDraft={fundTxInitialDraft}
+          onClose={() => {
+            setFundTxOpen(false);
+            setFundTxInitialDraft(null);
+          }}
+          onSuccess={onRefreshAll}
+        />
+      )}
+
+      {/* MODAL 3B: BỔ SUNG KHO CẦU CLB */}
+      {restockOpen && isEditor && (
+        <ShuttleRestockModal
+          activeMonth={activeMonth}
+          currentStockQty={fundSummary?.shuttleInventoryQty ?? 0}
+          settings={settings}
+          members={members}
+          existingTransactions={fundTransactions}
+          existingContributions={contributions}
+          onClose={() => setRestockOpen(false)}
           onSuccess={onRefreshAll}
         />
       )}
@@ -1190,12 +1398,19 @@ export function MonthlyBadmintonPage({
         />
       )}
 
-      {/* MODAL 5: KẾT CHUYỂN GIỮA 2 QUỸ */}
+      {/* MODAL 5: KẾT CHUYỂN GIỮA CÁC QUỸ */}
       {transferOpen && isEditor && (
         <TransferFundsModal
           activeMonth={activeMonth}
-          operatingBalance={bill?.carry_out ?? 0}
+          operatingBalance={fundSummary?.operatingCashBalance ?? bill?.cash_balance ?? 0}
           reserveBalance={fundSummary?.reserveBalance ?? 0}
+          fundBalances={{
+            OPERATING_FUND: fundSummary?.operatingCashBalance ?? bill?.cash_balance ?? 0,
+            RESERVE_FUND: fundSummary?.reserveBalance ?? 0,
+            DEPOSIT_FUND: fundSummary?.depositFundNetCash ?? 0,
+            SHUTTLE_INVENTORY: fundSummary?.shuttleInventoryCashNet ?? 0,
+            DRINKING_EVENT_FUND: fundSummary?.drinkingEventBalance ?? 0,
+          }}
           onClose={() => setTransferOpen(false)}
           onSuccess={onRefreshAll}
         />

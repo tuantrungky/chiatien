@@ -36,11 +36,13 @@ import type {
   SessionType,
   SettingsMap,
   ShuttleSource,
+  ShuttleUnit,
 } from '../types';
 import {
   calculateAdhocPerPerson,
   calculateBadmintonCost,
   calculateCourtLineAmount,
+  formatShuttleStock,
 } from '../utils/badmintonCost';
 import { getTodayDateStr } from '../utils/dateFilters';
 import { calculateDrinkingSplit } from '../utils/drinkingSplit';
@@ -52,6 +54,7 @@ interface CreateSessionPageProps {
   members: Member[];
   settings: SettingsMap;
   closedMonths?: string[];
+  shuttleInventoryQty?: number;
   editingSession: Session | null;
   prefillPlan: ScheduleDay | null;
   initialType?: SessionType;
@@ -75,6 +78,7 @@ export function CreateSessionPage({
   members,
   settings,
   closedMonths = [],
+  shuttleInventoryQty,
   editingSession,
   prefillPlan,
   initialType = 'BADMINTON',
@@ -86,6 +90,7 @@ export function CreateSessionPage({
   const { idToken, handleApiError } = useAuth();
   const toast = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const shuttlesPerTube = settings.shuttles_per_tube === 10 ? 10 : 12;
 
   const activeMembers = useMemo(() => members.filter((m) => m.is_active), [members]);
   const defaultTreasurerId = settings.treasurer_member_id || activeMembers[0]?.member_id || '';
@@ -138,6 +143,7 @@ export function CreateSessionPage({
   const [courtOverride, setCourtOverride] = useState<boolean>(false);
   const [manualCourtStr, setManualCourtStr] = useState<string>('0');
   const [shuttleQtyStr, setShuttleQtyStr] = useState<string>('0');
+  const [shuttleUnit, setShuttleUnit] = useState<ShuttleUnit>('PIECE');
   const [shuttlePriceStr, setShuttlePriceStr] = useState<string>(
     String(settings.shuttle_price || 25000)
   );
@@ -232,8 +238,12 @@ export function CreateSessionPage({
               setCourtLines(parsed.courtLines.filter((l) => l.isExtra || (l.amount ?? 0) > 0));
             }
           }
+          const restoredUnit: ShuttleUnit = parsed.shuttleUnit === 'TUBE' ? 'TUBE' : 'PIECE';
+          setShuttleUnit(restoredUnit);
           setShuttlePriceStr(String(parsed.shuttlePrice ?? settings.shuttle_price ?? 25000));
-          setShuttleSource(parsed.shuttleSource || 'PAYER');
+          setShuttleSource(
+            parsed.shuttleSource || (isAdhocEdit ? 'PAYER' : 'CLUB_FUND')
+          );
           setCourtOverride(Boolean(parsed.courtOverride));
           setShuttleOverride(Boolean(parsed.shuttleOverride));
           setTotalOverride(Boolean(parsed.totalOverride));
@@ -244,7 +254,21 @@ export function CreateSessionPage({
         setCourtLines([]);
       }
       setManualCourtStr(String(editingSession.court_amount || 0));
-      setShuttleQtyStr(String(editingSession.shuttle_qty || 0));
+      let restoredUnitForQty: ShuttleUnit = 'PIECE';
+      if (editingSession.cost_detail) {
+        try {
+          const pd = JSON.parse(editingSession.cost_detail) as BadmintonCostDetail;
+          if (pd.shuttleUnit === 'TUBE') restoredUnitForQty = 'TUBE';
+        } catch {
+          // ignore
+        }
+      }
+      const rawPieces = Number(editingSession.shuttle_qty || 0);
+      setShuttleQtyStr(
+        restoredUnitForQty === 'TUBE' && rawPieces > 0
+          ? String(Math.round((rawPieces / shuttlesPerTube) * 10) / 10)
+          : String(rawPieces)
+      );
       setManualShuttleStr(String(editingSession.shuttle_amount || 0));
       setOtherAmountStr(String(editingSession.other_amount || 0));
       setManualTotalStr(String(editingSession.total_amount || 0));
@@ -306,11 +330,27 @@ export function CreateSessionPage({
 
   const guestFee = Math.max(0, Math.round(Number(guestFeeStr) || 0));
 
+  const shuttleQtyPieces = Math.max(
+    0,
+    Math.round((Number(shuttleQtyStr) || 0) * (shuttleUnit === 'TUBE' ? shuttlesPerTube : 1))
+  );
+
+  const handleToggleShuttleUnit = (nextUnit: ShuttleUnit) => {
+    if (nextUnit === shuttleUnit) return;
+    const cur = Number(shuttleQtyStr) || 0;
+    if (nextUnit === 'TUBE') {
+      setShuttleQtyStr(cur > 0 ? String(Math.round((cur / shuttlesPerTube) * 10) / 10) : '0');
+    } else {
+      setShuttleQtyStr(String(Math.round(cur * shuttlesPerTube)));
+    }
+    setShuttleUnit(nextUnit);
+  };
+
   const badmintonCost = useMemo(
     () =>
       calculateBadmintonCost({
         courtLines,
-        shuttleQty: Number(shuttleQtyStr) || 0,
+        shuttleQty: shuttleQtyPieces,
         shuttlePrice: Number(shuttlePriceStr) || 0,
         otherAmount: Number(otherAmountStr) || 0,
         courtOverride,
@@ -319,11 +359,13 @@ export function CreateSessionPage({
         manualShuttleAmount: Number(manualShuttleStr) || 0,
         totalOverride,
         manualTotalAmount: Number(manualTotalStr) || 0,
-        shuttleSource: billingMode === 'AD_HOC' ? shuttleSource : undefined,
+        shuttleSource,
+        shuttleUnit,
+        shuttlesPerTube,
       }),
     [
       courtLines,
-      shuttleQtyStr,
+      shuttleQtyPieces,
       shuttlePriceStr,
       otherAmountStr,
       courtOverride,
@@ -332,8 +374,9 @@ export function CreateSessionPage({
       manualShuttleStr,
       totalOverride,
       manualTotalStr,
-      billingMode,
       shuttleSource,
+      shuttleUnit,
+      shuttlesPerTube,
     ]
   );
 
@@ -605,6 +648,9 @@ export function CreateSessionPage({
       courtOverride,
       shuttleOverride: false,
       totalOverride: false,
+      shuttleSource,
+      shuttleUnit,
+      shuttlesPerTube,
     };
 
     setSubmitting(true);
@@ -621,14 +667,11 @@ export function CreateSessionPage({
                 billingMode === 'MONTHLY' ? monthlyExtraCourtAmount : badmintonCost.totalAmount,
               guestFee: billingMode === 'MONTHLY' ? guestFee : 0,
               billingMode,
-              shuttleSource: billingMode === 'AD_HOC' ? shuttleSource : undefined,
+              shuttleSource,
               payerId: billingMode === 'AD_HOC' ? badmintonPayerId || defaultTreasurerId : undefined,
               courtAmount:
                 billingMode === 'MONTHLY' ? monthlyExtraCourtAmount : badmintonCost.courtAmount,
-              shuttleQty:
-                billingMode === 'MONTHLY'
-                  ? 0
-                  : Math.max(0, Math.round(Number(shuttleQtyStr) || 0)),
+              shuttleQty: shuttleQtyPieces,
               shuttleAmount: billingMode === 'MONTHLY' ? 0 : badmintonCost.shuttleAmount,
               otherAmount: billingMode === 'MONTHLY' ? 0 : badmintonCost.otherAmount,
               costDetail:
@@ -1088,6 +1131,111 @@ export function CreateSessionPage({
               </div>
             )}
           </div>
+
+          {/* Số cầu sử dụng buổi cố định (Cái / Ống & Kho cầu / Mua ngoài) */}
+          <div className="pt-2 border-t border-slate-100 space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div>
+                <h3 className="text-xs sm:text-sm font-bold text-slate-900">
+                  Số cầu sử dụng buổi này (tính tồn kho)
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Không cộng thêm tiền buổi cố định; chọn <strong>Trong Kho cầu</strong> để tự trừ tồn kho.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-1 bg-slate-100 p-0.5 rounded-lg text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => handleToggleShuttleUnit('PIECE')}
+                  className={`px-2 py-1 rounded-md font-bold cursor-pointer ${
+                    shuttleUnit === 'PIECE' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                  }`}
+                >
+                  Cái
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleShuttleUnit('TUBE')}
+                  className={`px-2 py-1 rounded-md font-bold cursor-pointer ${
+                    shuttleUnit === 'TUBE' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                  }`}
+                >
+                  Ống (×{shuttlesPerTube})
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Số lượng ({shuttleUnit === 'TUBE' ? `ống × ${shuttlesPerTube} cái` : 'cái cầu'})
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step={shuttleUnit === 'TUBE' ? 0.5 : 1}
+                  value={shuttleQtyStr}
+                  onChange={(e) => setShuttleQtyStr(e.target.value)}
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold"
+                />
+                {shuttleQtyPieces > 0 && (
+                  <p className="text-[10px] text-teal-700 font-semibold mt-0.5">
+                    = {formatShuttleStock(shuttleQtyPieces, shuttlesPerTube)}
+                  </p>
+                )}
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Nguồn cầu buổi này
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setShuttleSource('CLUB_FUND')}
+                    className={`py-2 px-2 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+                      shuttleSource === 'CLUB_FUND'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    Trong Kho cầu
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShuttleSource('PAYER')}
+                    className={`py-2 px-2 rounded-xl text-[11px] font-bold border transition cursor-pointer ${
+                      shuttleSource === 'PAYER'
+                        ? 'bg-sky-600 text-white border-sky-600 shadow-xs'
+                        : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    Mua ngoài
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {shuttleSource === 'CLUB_FUND' &&
+              shuttleInventoryQty !== undefined &&
+              (shuttleInventoryQty <= 0 ||
+                (shuttleQtyPieces > 0 && shuttleInventoryQty < shuttleQtyPieces)) && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[11px] text-rose-900 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong>Cảnh báo Kho cầu:</strong> Hiện còn{' '}
+                    <strong>{formatShuttleStock(shuttleInventoryQty, shuttlesPerTube)}</strong>. Hãy
+                    vào mục <strong>Cầu Tháng → Bổ sung Kho cầu</strong> để mua/góp thêm hoặc chọn
+                    Mua ngoài.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShuttleSource('PAYER')}
+                    className="px-2 py-1 rounded-lg bg-white border border-rose-300 text-rose-800 font-bold cursor-pointer shrink-0"
+                  >
+                    Đổi sang Mua ngoài
+                  </button>
+                </div>
+              )}
+          </div>
         </section>
       )}
 
@@ -1246,20 +1394,53 @@ export function CreateSessionPage({
 
           {/* Tiền quả cầu */}
           <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-600">
+                Đơn vị nhập cầu ({shuttlesPerTube} cái/ống):
+              </span>
+              <div className="grid grid-cols-2 gap-1 bg-slate-100 p-0.5 rounded-lg text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => handleToggleShuttleUnit('PIECE')}
+                  className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
+                    shuttleUnit === 'PIECE' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                  }`}
+                >
+                  Cái
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleShuttleUnit('TUBE')}
+                  className={`px-2 py-0.5 rounded-md font-bold cursor-pointer ${
+                    shuttleUnit === 'TUBE' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
+                  }`}
+                >
+                  Ống (×{shuttlesPerTube})
+                </button>
+              </div>
+            </div>
+
             <div className="grid grid-cols-3 gap-2">
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Số quả cầu</label>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">
+                  {shuttleUnit === 'TUBE' ? 'Số ống cầu' : 'Số cái cầu'}
+                </label>
                 <input
                   type="number"
                   min={0}
-                  step={1}
+                  step={shuttleUnit === 'TUBE' ? 0.5 : 1}
                   value={shuttleQtyStr}
                   onChange={(e) => setShuttleQtyStr(e.target.value)}
                   className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-bold"
                 />
+                {shuttleQtyPieces > 0 && (
+                  <p className="text-[10px] text-teal-700 font-semibold mt-0.5">
+                    = {formatShuttleStock(shuttleQtyPieces, shuttlesPerTube)}
+                  </p>
+                )}
               </div>
               <div>
-                <label className="block text-xs font-semibold text-slate-600 mb-1">Giá/quả (đ)</label>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Giá/cái (đ)</label>
                 <input
                   type="number"
                   min={0}
@@ -1310,7 +1491,7 @@ export function CreateSessionPage({
                     : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                 }`}
               >
-                Cầu Quỹ nhóm (về Quỹ CLB)
+                Trong Kho cầu CLB (về Quỹ)
               </button>
               <button
                 type="button"
@@ -1321,15 +1502,36 @@ export function CreateSessionPage({
                     : 'bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100'
                 }`}
               >
-                Người ứng tiền tự mua
+                Mua ngoài (người ứng tự mua)
               </button>
             </div>
+
+            {shuttleSource === 'CLUB_FUND' &&
+              shuttleInventoryQty !== undefined &&
+              (shuttleInventoryQty <= 0 ||
+                (shuttleQtyPieces > 0 && shuttleInventoryQty < shuttleQtyPieces)) && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[11px] text-rose-900 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong>Cảnh báo Kho cầu:</strong> Hiện còn{' '}
+                    <strong>{formatShuttleStock(shuttleInventoryQty, shuttlesPerTube)}</strong>. Hãy
+                    vào <strong>Cầu Tháng → Bổ sung Kho cầu</strong> để mua/góp thêm hoặc chọn
+                    Mua ngoài.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShuttleSource('PAYER')}
+                    className="px-2 py-1 rounded-lg bg-white border border-rose-300 text-rose-800 font-bold cursor-pointer shrink-0"
+                  >
+                    Đổi sang Mua ngoài
+                  </button>
+                </div>
+              )}
 
             {shuttleSource === 'CLUB_FUND' && badmintonCost.shuttleAmount > 0 && (
               <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 leading-snug">
                 {badmintonCost.courtAmount === 0 && badmintonCost.otherAmount === 0
                   ? `Toàn bộ tiền cầu (${formatVND(badmintonCost.shuttleAmount)}) thu về Quỹ CLB (Thủ quỹ).`
-                  : `Tiền cầu Quỹ nhóm (${formatVND(badmintonCost.shuttleAmount)}) sẽ cộng vào Sổ Quỹ tháng; phần sân & chi phí khác (${formatVND(
+                  : `Tiền cầu Kho CLB (${formatVND(badmintonCost.shuttleAmount)}) sẽ cộng vào Sổ Quỹ tháng; phần sân & chi phí khác (${formatVND(
                       badmintonCost.courtAmount + badmintonCost.otherAmount
                     )}) thuộc người ứng tiền.`}
               </p>
@@ -1755,50 +1957,59 @@ export function CreateSessionPage({
                 Buổi phát sinh chia đều ({totalBadmintonAttendees} người):{' '}
                 <span className="font-extrabold">{formatVND(adhocPerPerson)}/người</span>
               </p>
-              {activeMembers
-                .filter((m) => selectedIds.includes(m.member_id))
-                .map((m) => {
-                  const isPayer = m.member_id === badmintonPayerId;
-                  const paid = isPayer || paidImmediatelyIds.includes(m.member_id) || adhocPerPerson === 0;
-                  const payerName =
-                    activeMembers.find((x) => x.member_id === badmintonPayerId)?.name || 'Người ứng';
-                  return (
-                    <div
-                      key={m.member_id}
-                      className="flex items-center justify-between bg-slate-50 px-3 py-2 rounded-xl"
-                    >
-                      <span className="font-semibold text-slate-800">
-                        {m.name} {m.type === 'GUEST' ? '(Vãng lai)' : ''}
-                      </span>
-                      <span className={`font-bold ${paid ? 'text-emerald-700' : 'text-rose-600'}`}>
-                        {isPayer
-                          ? 'Người ứng tiền (Đã cấn trừ)'
-                          : paid
-                          ? `Đã trả ${formatVND(adhocPerPerson)}`
-                          : `Chuyển ${payerName} ${formatVND(adhocPerPerson)}`}
-                      </span>
-                    </div>
-                  );
-                })}
-              {selectedQuickGuests.map((g) => {
-                const payerName =
-                  activeMembers.find((x) => x.member_id === badmintonPayerId)?.name || 'Người ứng';
+              {(() => {
+                const isPureClubShuttlePreview =
+                  shuttleSource === 'CLUB_FUND' &&
+                  badmintonCost.courtAmount === 0 &&
+                  badmintonCost.otherAmount === 0 &&
+                  badmintonCost.shuttleAmount > 0;
+                const previewCreditorName = isPureClubShuttlePreview
+                  ? activeMembers.find((x) => x.member_id === defaultTreasurerId)?.name || 'Thủ quỹ'
+                  : activeMembers.find((x) => x.member_id === badmintonPayerId)?.name || 'Người ứng';
                 return (
-                  <div
-                    key={g.name}
-                    className="flex items-center justify-between bg-slate-50 px-3 py-2 rounded-xl"
-                  >
-                    <span className="font-semibold text-slate-800">{g.name} (Vãng lai mới)</span>
-                    <span
-                      className={`font-bold ${g.paidImmediately ? 'text-emerald-700' : 'text-rose-600'}`}
-                    >
-                      {g.paidImmediately
-                        ? `Đã trả ${formatVND(adhocPerPerson)}`
-                        : `Chuyển ${payerName} ${formatVND(adhocPerPerson)}`}
-                    </span>
-                  </div>
+                  <>
+                    {activeMembers
+                      .filter((m) => selectedIds.includes(m.member_id))
+                      .map((m) => {
+                        const isPayer = !isPureClubShuttlePreview && m.member_id === badmintonPayerId;
+                        const paid =
+                          isPayer || paidImmediatelyIds.includes(m.member_id) || adhocPerPerson === 0;
+                        return (
+                          <div
+                            key={m.member_id}
+                            className="flex items-center justify-between bg-slate-50 px-3 py-2 rounded-xl"
+                          >
+                            <span className="font-semibold text-slate-800">
+                              {m.name} {m.type === 'GUEST' ? '(Vãng lai)' : ''}
+                            </span>
+                            <span className={`font-bold ${paid ? 'text-emerald-700' : 'text-rose-600'}`}>
+                              {isPayer
+                                ? 'Người ứng tiền (Đã cấn trừ)'
+                                : paid
+                                ? `Đã trả ${formatVND(adhocPerPerson)}`
+                                : `Chuyển ${previewCreditorName} ${formatVND(adhocPerPerson)}`}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    {selectedQuickGuests.map((g) => (
+                      <div
+                        key={g.name}
+                        className="flex items-center justify-between bg-slate-50 px-3 py-2 rounded-xl"
+                      >
+                        <span className="font-semibold text-slate-800">{g.name} (Vãng lai mới)</span>
+                        <span
+                          className={`font-bold ${g.paidImmediately ? 'text-emerald-700' : 'text-rose-600'}`}
+                        >
+                          {g.paidImmediately
+                            ? `Đã trả ${formatVND(adhocPerPerson)}`
+                            : `Chuyển ${previewCreditorName} ${formatVND(adhocPerPerson)}`}
+                        </span>
+                      </div>
+                    ))}
+                  </>
                 );
-              })}
+              })()}
             </div>
           ) : (
             <div className="space-y-1.5 text-xs">

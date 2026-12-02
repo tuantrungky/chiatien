@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { calculateAdhocPerPerson, calculateBadmintonCost } from './badmintonCost';
+import {
+  calculateAdhocPerPerson,
+  calculateBadmintonCost,
+  formatShuttleStock,
+} from './badmintonCost';
 
 describe('badmintonCost', () => {
   it('Tính sân đơn + tiền cầu + chi phí khác', () => {
@@ -59,5 +63,15 @@ describe('badmintonCost', () => {
     expect(calculateAdhocPerPerson(300000, 6, 1000)).toBe(50000);
     expect(calculateAdhocPerPerson(0, 5, 1000)).toBe(0);
     expect(calculateAdhocPerPerson(300000, 0, 1000)).toBe(0);
+  });
+
+  it('Định dạng tồn kho cầu theo ống (10 hoặc 12 cái) và cái lẻ', () => {
+    expect(formatShuttleStock(0, 12)).toBe('0 cái (Hết cầu)');
+    expect(formatShuttleStock(-2, 12)).toBe('-2 cái (Âm kho)');
+    expect(formatShuttleStock(48, 12)).toBe('4 ống (48 cái)');
+    expect(formatShuttleStock(50, 12)).toBe('4 ống 2 cái (50 cái)');
+    expect(formatShuttleStock(7, 12)).toBe('7 cái');
+    expect(formatShuttleStock(40, 10)).toBe('4 ống (40 cái)');
+    expect(formatShuttleStock(23, 10)).toBe('2 ống 3 cái (23 cái)');
   });
 });

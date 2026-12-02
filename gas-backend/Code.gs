@@ -6,7 +6,8 @@
  */
 
 /**
- * Xử lý HTTP GET công khai cho Viewer (không yêu cầu đăng nhập).
+ * Xử lý HTTP GET: đã tắt toàn bộ endpoint đọc dữ liệu công khai để bảo mật nội bộ CLB.
+ * Chỉ giữ `ping` để kiểm tra Web App còn hoạt động; mọi dữ liệu CLB đi qua Firebase Firestore có xác thực.
  *
  * @param {GoogleAppsScript.Events.DoGet} e
  * @return {GoogleAppsScript.Content.TextOutput}
@@ -24,75 +25,11 @@ function doGet(e) {
       });
     }
 
-    var data;
-    switch (action) {
-      case 'getAll':
-        data = getCachedAllData_(params.periodType, params.refDate, params.month);
-        break;
-
-      case 'bootstrap':
-        data = {
-          settings: getSettingsMap(),
-          members: getMembersList(false),
-          closedMonths: getSheetObjects_('Monthly_Bills')
-            .filter(function (b) { return String(b.status || '').trim().toUpperCase() === 'CLOSED'; })
-            .map(function (b) { return String(b.month || '').trim(); })
-            .filter(Boolean)
-        };
-        break;
-
-      case 'getDashboard':
-        data = getDashboardData(params.periodType, params.refDate);
-        break;
-
-      case 'getMembers':
-        data = {
-          members: getMembersList(toBoolean_(params.activeOnly))
-        };
-        break;
-
-      case 'getSessions':
-        data = {
-          sessions: getSessionsList({
-            type: params.type || params.category || 'ALL',
-            month: params.month,
-            startDate: params.startDate,
-            endDate: params.endDate
-          })
-        };
-        break;
-
-      case 'getSessionDetail':
-        data = getSessionDetail(params.sessionId);
-        break;
-
-      case 'getSettings':
-        data = {
-          settings: getSettingsMap()
-        };
-        break;
-
-      case 'getGuestStats':
-        data = getGuestStatsData(params.month);
-        break;
-
-      case 'getDebts':
-        data = computeDebtsData();
-        break;
-
-      case 'getSchedule':
-        data = getScheduleData(params.month);
-        break;
-
-      case 'getMonthlyBill':
-        data = getMonthlyBillData(params.month);
-        break;
-
-      default:
-        return jsonError_('BAD_REQUEST', 'Action GET không được hỗ trợ: ' + action);
-    }
-
-    return jsonResponse_(true, data);
+    return jsonError_(
+      'FORBIDDEN',
+      'API đọc công khai trên Apps Script đã bị tắt để bảo mật. Vui lòng truy cập qua ứng dụng nội bộ (Firebase).',
+      403
+    );
   } catch (err) {
     return jsonError_(err.code || 'INTERNAL_ERROR', err.message || 'Lỗi hệ thống không xác định.');
   }
@@ -176,6 +113,13 @@ function doPost(e) {
     }
 
     if (action === 'linkMemberEmail') {
+      if (!auth.isEditor && !auth.linkedMemberId) {
+        return jsonError_(
+          'FORBIDDEN',
+          'Email chưa được cấp quyền thành viên CLB để tự liên kết trên Apps Script.',
+          403
+        );
+      }
       var userLock = LockService.getScriptLock();
       if (!userLock.tryLock(15000)) {
         return jsonError_('CONFLICT_LOCK', 'Hệ thống đang bận, vui lòng thử lại sau vài giây.');
@@ -296,6 +240,10 @@ function doPost(e) {
 
         case 'closeMonth':
           result = closeMonthRecord(payload, auth.email);
+          break;
+
+        case 'updateMonthlyBillChecklist':
+          result = updateMonthlyBillChecklistRecord(payload, auth.email);
           break;
 
         case 'upsertMember':

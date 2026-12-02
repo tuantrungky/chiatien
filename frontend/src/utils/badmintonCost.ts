@@ -7,7 +7,19 @@
  * - Hỗ trợ ghi đè tay từng ô (courtOverride, shuttleOverride, totalOverride)
  */
 
-import type { BadmintonCostDetail, CourtLineItem, ShuttleSource } from '../types';
+import type { BadmintonCostDetail, CourtLineItem, ShuttleSource, ShuttleUnit } from '../types';
+
+export function formatShuttleStock(pieces: number, shuttlesPerTube = 12): string {
+  const perTube = shuttlesPerTube === 10 ? 10 : 12;
+  const qty = Math.round(Number(pieces) || 0);
+  if (qty === 0) return '0 cái (Hết cầu)';
+  if (qty < 0) return `${qty} cái (Âm kho)`;
+  const tubes = Math.floor(qty / perTube);
+  const rem = qty % perTube;
+  if (tubes > 0 && rem > 0) return `${tubes} ống ${rem} cái (${qty} cái)`;
+  if (tubes > 0) return `${tubes} ống (${qty} cái)`;
+  return `${rem} cái`;
+}
 
 export interface CalculateBadmintonCostInput {
   courtLines: CourtLineItem[];
@@ -21,6 +33,8 @@ export interface CalculateBadmintonCostInput {
   totalOverride?: boolean;
   manualTotalAmount?: number;
   shuttleSource?: ShuttleSource;
+  shuttleUnit?: ShuttleUnit;
+  shuttlesPerTube?: number;
 }
 
 export interface BadmintonCostResult {
@@ -100,6 +114,8 @@ export function calculateBadmintonCost(input: CalculateBadmintonCostInput): Badm
       shuttleOverride,
       totalOverride,
       ...(input.shuttleSource ? { shuttleSource: input.shuttleSource } : {}),
+      ...(input.shuttleUnit ? { shuttleUnit: input.shuttleUnit } : {}),
+      ...(input.shuttlesPerTube ? { shuttlesPerTube: input.shuttlesPerTube } : {}),
     },
   };
 }

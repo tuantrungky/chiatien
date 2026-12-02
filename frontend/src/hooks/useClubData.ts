@@ -75,30 +75,32 @@ export interface UseClubDataResult {
   refreshAll: () => Promise<boolean>;
 }
 
-export function useClubData(): UseClubDataResult {
+export function useClubData(enabled = true): UseClubDataResult {
   const [providerMode, setProviderMode] = useState(() => getActiveProviderMode());
   const [periodType, setPeriodType] = useState<PeriodType>('MONTH');
   const [refDate, setRefDate] = useState<string>(() => getTodayDateStr());
   const [activeMonth, setActiveMonth] = useState<string>(() => getTodayDateStr().slice(0, 7));
 
   const initialCache = useRef<SwrCachePayload | null>(
-    readSwrCache(
-      getCacheKey(
-        getActiveProviderMode(),
-        'MONTH',
-        getTodayDateStr(),
-        getTodayDateStr().slice(0, 7)
-      )
-    )
+    enabled
+      ? readSwrCache(
+          getCacheKey(
+            getActiveProviderMode(),
+            'MONTH',
+            getTodayDateStr(),
+            getTodayDateStr().slice(0, 7)
+          )
+        )
+      : null
   );
 
   const [allData, setAllData] = useState<AllDataResponse | null>(
-    () => initialCache.current?.data ?? null
+    () => (enabled ? initialCache.current?.data ?? null : null)
   );
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(
-    () => initialCache.current?.lastUpdatedAt ?? null
+    () => (enabled ? initialCache.current?.lastUpdatedAt ?? null : null)
   );
-  const [loading, setLoading] = useState<boolean>(() => !initialCache.current);
+  const [loading, setLoading] = useState<boolean>(() => Boolean(enabled && !initialCache.current));
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -110,6 +112,14 @@ export function useClubData(): UseClubDataResult {
 
   const loadAll = useCallback(
     async (showSkeleton: boolean): Promise<boolean> => {
+      if (!enabled) {
+        setAllData(null);
+        setLastUpdatedAt(null);
+        setLoading(false);
+        setRefreshing(false);
+        setError(null);
+        return false;
+      }
       const cacheKey = getCacheKey(providerMode, periodType, refDate, activeMonth);
       const cached = readSwrCache(cacheKey);
       if (cached && showSkeleton) {
@@ -144,16 +154,24 @@ export function useClubData(): UseClubDataResult {
         setRefreshing(false);
       }
     },
-    [providerMode, periodType, refDate, activeMonth]
+    [enabled, providerMode, periodType, refDate, activeMonth]
   );
 
   useEffect(() => {
+    if (!enabled) {
+      setAllData(null);
+      setLastUpdatedAt(null);
+      setLoading(false);
+      setRefreshing(false);
+      setError(null);
+      return;
+    }
     void loadAll(allData === null);
-  }, [loadAll]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [enabled, loadAll]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Real-time sync qua _meta/sync_state khi đang dùng Firebase
   useEffect(() => {
-    if (providerMode !== 'firebase') return;
+    if (!enabled || providerMode !== 'firebase') return;
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     const unsub = subscribeClubChanges(() => {
       if (wasWriteJustFinished(1200)) return;

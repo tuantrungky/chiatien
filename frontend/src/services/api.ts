@@ -7,8 +7,10 @@
 
 import type {
   AllDataResponse,
+  AllowedEmailRecord,
   BootstrapData,
   CloseMonthPayload,
+  ClubInviteConfig,
   ConfirmPaymentPayload,
   ConfirmPaymentResponse,
   CreateSessionPayload,
@@ -32,6 +34,7 @@ import type {
   SessionDetailData,
   SettingsMap,
   TransferFundsPayload,
+  UpdateMonthlyBillChecklistPayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
@@ -260,6 +263,13 @@ export async function closeMonth(
   return (await resolveProvider()).closeMonth(idToken, payload);
 }
 
+export async function updateMonthlyBillChecklist(
+  idToken: string,
+  payload: UpdateMonthlyBillChecklistPayload
+): Promise<MonthlyBillData> {
+  return (await resolveProvider()).updateMonthlyBillChecklist(idToken, payload);
+}
+
 export async function upsertMember(
   idToken: string,
   payload: UpsertMemberPayload
@@ -287,4 +297,148 @@ export async function manageEditors(
   payload: ManageEditorsPayload
 ): Promise<Editor[]> {
   return (await resolveProvider()).manageEditors(idToken, payload);
+}
+
+// ============================================================================
+// CLUB SECURITY (WHITELIST + INVITE CODE — FIREBASE & MOCK)
+// ============================================================================
+
+let mockAllowedEmailsState: AllowedEmailRecord[] = [
+  {
+    email: 'tuantrungky@gmail.com',
+    name: 'Tuấn (Mock)',
+    is_active: true,
+    joined_via: 'ADMIN',
+    added_by: 'tuantrungky@gmail.com',
+    added_at: '2026-01-01T00:00:00+07:00',
+  },
+  {
+    email: 'member.mock@gmail.com',
+    name: 'Thành viên Demo',
+    is_active: true,
+    joined_via: 'INVITE_CODE',
+    added_at: '2026-01-02T00:00:00+07:00',
+  },
+];
+
+let mockInviteConfigState: ClubInviteConfig = {
+  code: 'CAULONG2026',
+  enabled: true,
+  updated_at: '2026-01-01T00:00:00+07:00',
+  updated_by: 'tuantrungky@gmail.com',
+};
+
+async function loadFirebaseSecurityModule() {
+  if (getActiveProviderMode() !== 'firebase') {
+    throw new ApiClientError(
+      'BAD_REQUEST',
+      'Quản lý Whitelist và Mã mời CLB chỉ hỗ trợ trên backend Firebase.',
+      400
+    );
+  }
+  return import('./providers/firebaseProvider');
+}
+
+export async function redeemClubInviteCode(
+  idToken: string,
+  code: string
+): Promise<VerifyEditorResponse> {
+  if (getActiveProviderMode() === 'mock') {
+    if (!mockInviteConfigState.enabled || code.trim() !== mockInviteConfigState.code) {
+      throw new ApiClientError('FORBIDDEN', 'Mã mời CLB không đúng hoặc đang bị tắt.', 403);
+    }
+    return {
+      authorized: true,
+      isEditor: false,
+      isClubMember: true,
+      email: 'member.mock@gmail.com',
+      name: 'Thành viên Demo',
+      role: 'MEMBER',
+    };
+  }
+  const mod = await loadFirebaseSecurityModule();
+  return mod.redeemClubInviteCode(idToken, code);
+}
+
+export async function fetchAllowedEmails(idToken: string): Promise<AllowedEmailRecord[]> {
+  if (getActiveProviderMode() === 'mock') {
+    return [...mockAllowedEmailsState].sort((a, b) => a.email.localeCompare(b.email));
+  }
+  const mod = await loadFirebaseSecurityModule();
+  return mod.fetchAllowedEmails(idToken);
+}
+
+export async function upsertAllowedEmail(
+  idToken: string,
+  payload: { email: string; name?: string; isActive?: boolean }
+): Promise<AllowedEmailRecord[]> {
+  if (getActiveProviderMode() === 'mock') {
+    const email = payload.email.trim().toLowerCase();
+    const idx = mockAllowedEmailsState.findIndex((x) => x.email === email);
+    const next: AllowedEmailRecord = {
+      email,
+      name: (payload.name || mockAllowedEmailsState[idx]?.name || email.split('@')[0]).trim(),
+      is_active: payload.isActive ?? true,
+      joined_via: mockAllowedEmailsState[idx]?.joined_via || 'ADMIN',
+      added_by: 'tuantrungky@gmail.com',
+      added_at: mockAllowedEmailsState[idx]?.added_at || new Date().toISOString(),
+    };
+    if (idx >= 0) mockAllowedEmailsState[idx] = next;
+    else mockAllowedEmailsState.push(next);
+    return [...mockAllowedEmailsState].sort((a, b) => a.email.localeCompare(b.email));
+  }
+  const mod = await loadFirebaseSecurityModule();
+  return mod.upsertAllowedEmail(idToken, payload);
+}
+
+export async function deleteAllowedEmail(
+  idToken: string,
+  email: string
+): Promise<AllowedEmailRecord[]> {
+  if (getActiveProviderMode() === 'mock') {
+    const clean = email.trim().toLowerCase();
+    mockAllowedEmailsState = mockAllowedEmailsState.filter((x) => x.email !== clean);
+    return [...mockAllowedEmailsState].sort((a, b) => a.email.localeCompare(b.email));
+  }
+  const mod = await loadFirebaseSecurityModule();
+  return mod.deleteAllowedEmail(idToken, email);
+}
+
+export async function syncAllowedEmailsFromMembersAndEditors(
+  idToken: string
+): Promise<{ added: number; total: number; list: AllowedEmailRecord[] }> {
+  if (getActiveProviderMode() === 'mock') {
+    return {
+      added: 0,
+      total: mockAllowedEmailsState.length,
+      list: [...mockAllowedEmailsState].sort((a, b) => a.email.localeCompare(b.email)),
+    };
+  }
+  const mod = await loadFirebaseSecurityModule();
+  return mod.syncAllowedEmailsFromMembersAndEditors(idToken);
+}
+
+export async function fetchClubInviteConfig(idToken: string): Promise<ClubInviteConfig | null> {
+  if (getActiveProviderMode() === 'mock') {
+    return { ...mockInviteConfigState };
+  }
+  const mod = await loadFirebaseSecurityModule();
+  return mod.fetchClubInviteConfig(idToken);
+}
+
+export async function saveClubInviteConfig(
+  idToken: string,
+  payload: { code: string; enabled: boolean }
+): Promise<ClubInviteConfig> {
+  if (getActiveProviderMode() === 'mock') {
+    mockInviteConfigState = {
+      code: payload.code.trim(),
+      enabled: payload.enabled,
+      updated_at: new Date().toISOString(),
+      updated_by: 'tuantrungky@gmail.com',
+    };
+    return { ...mockInviteConfigState };
+  }
+  const mod = await loadFirebaseSecurityModule();
+  return mod.saveClubInviteConfig(idToken, payload);
 }

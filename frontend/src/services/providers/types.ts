@@ -33,6 +33,7 @@ import type {
   SettingsMap,
   Settlement,
   TransferFundsPayload,
+  UpdateMonthlyBillChecklistPayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
@@ -176,6 +177,10 @@ export interface DataProvider {
     payload: MarkDuePaidPayload
   ): Promise<{ monthlyBill: MonthlyBillData; debts: SeparatedDebtsData }>;
   closeMonth(idToken: string, payload: CloseMonthPayload): Promise<MonthlyBillData>;
+  updateMonthlyBillChecklist(
+    idToken: string,
+    payload: UpdateMonthlyBillChecklistPayload
+  ): Promise<MonthlyBillData>;
 
   upsertMember(idToken: string, payload: UpsertMemberPayload): Promise<{ member: Member }>;
   fetchMembersPrivate(idToken: string): Promise<MemberPrivateRecord[]>;

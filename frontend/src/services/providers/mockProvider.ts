@@ -25,6 +25,7 @@ import type {
   SessionDetailData,
   SettingsMap,
   TransferFundsPayload,
+  UpdateMonthlyBillChecklistPayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
@@ -54,6 +55,7 @@ import {
   planSaveMonthlyFundTransactions,
   planTransferBetweenFunds,
   planUndoSettlement,
+  planUpdateMonthlyBillChecklist,
   planUpdateScheduleDay,
   planUpdateSession,
   planUpdateSettings,
@@ -182,6 +184,7 @@ export const mockProvider: DataProvider = {
       return mockDelay({
         authorized: true,
         isEditor: false,
+        isClubMember: true,
         email: 'member.mock@gmail.com',
         name: linked?.name || 'Thành viên Demo',
         role: 'MEMBER',
@@ -191,6 +194,7 @@ export const mockProvider: DataProvider = {
     return mockDelay({
       authorized: true,
       isEditor: true,
+      isClubMember: true,
       email: 'tuantrungky@gmail.com',
       name: 'Tuấn (Mock)',
       role: 'ADMIN',
@@ -334,6 +338,16 @@ export const mockProvider: DataProvider = {
     const plan = planCloseMonth(mockDataset, payload, actor.email);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('closeMonth', plan.result);
+  },
+
+  updateMonthlyBillChecklist(
+    idToken: string,
+    payload: UpdateMonthlyBillChecklistPayload
+  ): Promise<MonthlyBillData> {
+    const actor = resolveMockActor(idToken);
+    const plan = planUpdateMonthlyBillChecklist(mockDataset, payload, actor.email);
+    mockDataset = applyMutationPlanToDataset(mockDataset, plan);
+    return mockWriteDelay('updateMonthlyBillChecklist', plan.result);
   },
 
   upsertMember(_idToken: string, payload: UpsertMemberPayload): Promise<{ member: Member }> {

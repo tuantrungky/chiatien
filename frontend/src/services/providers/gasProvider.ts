@@ -25,6 +25,7 @@ import type {
   SessionDetailData,
   SettingsMap,
   TransferFundsPayload,
+  UpdateMonthlyBillChecklistPayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
@@ -293,6 +294,13 @@ export const gasProvider: DataProvider = {
 
   closeMonth(idToken: string, payload: CloseMonthPayload): Promise<MonthlyBillData> {
     return gasPost<MonthlyBillData>('closeMonth', idToken, payload);
+  },
+
+  updateMonthlyBillChecklist(
+    idToken: string,
+    payload: UpdateMonthlyBillChecklistPayload
+  ): Promise<MonthlyBillData> {
+    return gasPost<MonthlyBillData>('updateMonthlyBillChecklist', idToken, payload);
   },
 
   upsertMember(idToken: string, payload: UpsertMemberPayload): Promise<{ member: Member }> {

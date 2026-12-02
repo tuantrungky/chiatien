@@ -63,8 +63,14 @@ function buildInitialIssueState(
     bill?.court_fee !== undefined && (bill.court_fee > 0 || (bill.estimate ?? 0) > 0)
       ? bill.court_fee
       : monthlyBill?.suggestedEstimateFromSchedule || 0;
+  const shuttlesPerTube = settings?.shuttles_per_tube === 10 ? 10 : 12;
   const defaultTubePrice =
-    bill?.shuttle_tube_price || (settings?.shuttle_price ? settings.shuttle_price * 12 : 0);
+    bill?.shuttle_tube_price ||
+    (settings?.shuttle_price ? settings.shuttle_price * shuttlesPerTube : 0);
+  const defaultTubeQty =
+    dues.length === 0 && (bill?.shuttle_tube_qty ?? 0) === 0
+      ? 4
+      : (bill?.shuttle_tube_qty ?? 0);
 
   let parsedDetail: MonthlyBillDetail = {};
   if (bill?.bill_detail) {
@@ -112,7 +118,7 @@ function buildInitialIssueState(
 
   return {
     courtFeeStr: String(suggestedCourt),
-    tubeQtyStr: String(bill?.shuttle_tube_qty ?? 0),
+    tubeQtyStr: String(defaultTubeQty),
     tubePriceStr: String(defaultTubePrice),
     shuttleAmountOverride: Boolean(parsedDetail.shuttleAmountOverride),
     manualShuttleAmountStr: String(bill?.shuttle_tube_amount ?? 0),
@@ -430,6 +436,9 @@ export function IssueMonthlyBillModal({
                 onChange={(e) => setTubeQtyStr(e.target.value)}
                 className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-sm font-bold"
               />
+              <p className="text-[10px] text-slate-500 mt-0.5">
+                = {Math.round((Number(tubeQtyStr) || 0) * (settings?.shuttles_per_tube === 10 ? 10 : 12))} cái ({settings?.shuttles_per_tube === 10 ? 10 : 12} cái/ống)
+              </p>
             </div>
             <div>
               <label className="block text-[11px] font-semibold text-slate-600 mb-1">

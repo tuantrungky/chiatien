@@ -12,7 +12,13 @@ export type MonthlyBillStatus = 'OPEN' | 'CLOSED';
 export type ShuttleContributionTiming = 'START_OF_MONTH' | 'PREV_MONTH';
 export type ShuttleContributionSettlementMode = 'DEDUCT_NEXT_BILL' | 'PAID_FROM_FUND';
 export type ShuttleSource = 'CLUB_FUND' | 'PAYER';
-export type FundAccountId = 'OPERATING_FUND' | 'RESERVE_FUND';
+export type ShuttleUnit = 'PIECE' | 'TUBE';
+export type FundAccountId =
+  | 'OPERATING_FUND'
+  | 'RESERVE_FUND'
+  | 'DEPOSIT_FUND'
+  | 'SHUTTLE_INVENTORY'
+  | 'DRINKING_EVENT_FUND';
 export type FundLedgerEntryType =
   | 'INCOME'
   | 'EXPENSE'
@@ -28,6 +34,14 @@ export type FundTransactionCategory =
   | 'CUSTOM_MEMBER'
   | 'MONTH_CLOSE_TRANSFER'
   | 'RESERVE_TOPUP'
+  | 'MEMBER_DEPOSIT'
+  | 'MEMBER_DEPOSIT_REFUND'
+  | 'VENUE_DEPOSIT'
+  | 'VENUE_DEPOSIT_RETURN'
+  | 'SHUTTLE_PURCHASE'
+  | 'SHUTTLE_USAGE'
+  | 'DRINKING_SURPLUS'
+  | 'DRINKING_PARTY'
   | 'OTHER';
 export type PaymentMethod = 'VIETQR' | 'CASH' | 'BANK_TRANSFER';
 export type EditorRole = 'ADMIN' | 'EDITOR' | 'MEMBER';
@@ -78,6 +92,8 @@ export interface BadmintonCostDetail {
   shuttleOverride: boolean;
   totalOverride: boolean;
   shuttleSource?: ShuttleSource;
+  shuttleUnit?: ShuttleUnit;
+  shuttlesPerTube?: number;
 }
 
 export interface Session {
@@ -175,6 +191,8 @@ export interface ClubFundTransaction {
   entry_type?: FundLedgerEntryType;
   transfer_group_id?: string;
   ref_month?: string;
+  shuttle_qty_delta?: number;
+  member_id?: string;
   created_at?: string;
 }
 
@@ -188,6 +206,8 @@ export interface FundLedgerEntry {
   amount: number; // >= 0 cho INCOME/EXPENSE/TRANSFER_IN/TRANSFER_OUT; có dấu cho ADJUSTMENT
   transfer_group_id: string;
   ref_month: string;
+  shuttle_qty_delta?: number;
+  member_id?: string;
   note: string;
   created_by: string;
   created_at: string;
@@ -205,6 +225,25 @@ export interface ClubFundSummary {
   monthCloseTransferToReserve: number;
   totalClubCashBalance: number;
   totalClubProjectedBalance: number;
+  // Giai đoạn 2: Quỹ Cọc / Ký quỹ & Trung chuyển Thủ quỹ
+  depositFundNetCash: number;
+  memberDepositLiability: number;
+  venueDepositAsset: number;
+  carryOverCreditsLiability: number;
+  clearingUnreconciledIn: number;
+  clearingUnreconciledOut: number;
+  clearingNetHeld: number;
+  // Giai đoạn 3: Kho Cầu & Quỹ Liên hoan
+  shuttleInventoryCashNet: number;
+  shuttleInventoryQty: number;
+  shuttleInventoryAvgPrice: number;
+  shuttleInventoryValue: number;
+  drinkingEventBalance: number;
+  // Tổng hợp Cân đối Tài khoản Thủ quỹ
+  expectedTreasurerBankCash: number;
+  totalClubReceivables: number;
+  totalNonCashAssets: number;
+  totalClubNetWorth: number;
 }
 
 export interface MonthlyBillDetail {
@@ -221,6 +260,14 @@ export interface MonthlyBillDetail {
   fundTransactions?: ClubFundTransaction[];
   refundCredits?: ShuttleContributionItem[];
   refundCreditsTotal?: number;
+  venuePaid?: boolean;
+  venuePaidAt?: string;
+  venuePaidAmount?: number;
+  shuttleStockPurchased?: boolean;
+  shuttleStockPurchasedAt?: string;
+  shuttleStockEntryId?: string;
+  shuttleStockTubeQty?: number;
+  shuttleStockPerTube?: number;
   note?: string;
 }
 
@@ -253,6 +300,7 @@ export interface MonthlyBill {
   logged_sessions_cost?: number;
   is_projected_cost?: boolean;
   club_fund_shuttle_income?: number;
+  club_fund_shuttle_collected?: number;
   fund_income_total?: number;
   fund_expense_total?: number;
   fund_transactions_net?: number;
@@ -316,6 +364,7 @@ export interface SettingsMap {
   rounding_unit: number;
   vietqr_template: string;
   transfer_prefix: string;
+  shuttles_per_tube?: number;
   monthly_fee?: number;
   default_monthly_fund?: number;
   default_guest_fee?: number;
@@ -328,6 +377,22 @@ export interface Editor {
   role: EditorRole;
   is_active: boolean;
   added_at: string;
+}
+
+export interface AllowedEmailRecord {
+  email: string;
+  name: string;
+  is_active: boolean;
+  joined_via: 'ADMIN' | 'INVITE_CODE' | 'SYNC';
+  added_by?: string;
+  added_at: string;
+}
+
+export interface ClubInviteConfig {
+  code: string;
+  enabled: boolean;
+  updated_at: string;
+  updated_by: string;
 }
 
 // ============================================================================
@@ -618,6 +683,7 @@ export interface SimplifiedDebtResult {
 export interface VerifyEditorResponse {
   authorized: boolean;
   isEditor?: boolean;
+  isClubMember?: boolean;
   email: string;
   name: string;
   role: EditorRole;
@@ -778,6 +844,8 @@ export interface SaveMonthlyFundTransactionsPayload {
     note: string;
     fund_id?: FundAccountId;
     entry_type?: FundLedgerEntryType;
+    shuttle_qty_delta?: number;
+    member_id?: string;
   }>;
 }
 
@@ -800,6 +868,18 @@ export interface CloseMonthPayload {
   actualCostOverride?: number | null;
   carryOutOverride?: number | null;
   transferToReserve?: number;
+}
+
+export interface UpdateMonthlyBillChecklistPayload {
+  month: string;
+  venuePaid?: boolean;
+  venuePaidAmount?: number;
+  shuttleStockPurchased?: boolean;
+  shuttleTubeQty?: number;
+  shuttlesPerTube?: number;
+  shuttleStockAmount?: number;
+  date?: string;
+  note?: string;
 }
 
 export interface UpsertMemberPayload {

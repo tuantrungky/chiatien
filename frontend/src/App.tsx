@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle } from 'lucide-react';
+import { ClubAccessGate } from './components/ClubAccessGate';
 import { GlobalSavingOverlay } from './components/GlobalSavingOverlay';
 import { Layout, type ActiveTab } from './components/Layout';
 import { MemberIdentityModal } from './components/MemberIdentityModal';
@@ -11,6 +12,7 @@ import { VietQRModal, type VietQRModalData } from './components/VietQRModal';
 import { useAuth } from './contexts/AuthContext';
 import { useToast } from './contexts/ToastContext';
 import { useClubData } from './hooks/useClubData';
+import { isMockMode } from './services/api';
 import type { ScheduleDay, Session, SessionType } from './types';
 
 // Code-splitting cho toàn bộ các trang để giữ chunk chính gọn nhẹ
@@ -52,7 +54,8 @@ function pathToTab(pathname: string): ActiveTab {
 }
 
 export default function App() {
-  const { isEditor } = useAuth();
+  const { isEditor, isLoggedIn, isClubMember, authReady } = useAuth();
+  const canAccessClubData = isMockMode() || (isLoggedIn && isClubMember);
   const toast = useToast();
   const location = useLocation();
   const navigate = useNavigate();
@@ -86,7 +89,7 @@ export default function App() {
     guestStats,
     simplifiedDrinkingDebts,
     refreshAll,
-  } = useClubData();
+  } = useClubData(canAccessClubData);
 
   useEffect(() => {
     if (!isEditor && (activeTab === 'create' || activeTab === 'settings')) {
@@ -177,6 +180,10 @@ export default function App() {
     (debts?.badminton.guestDues.length ?? 0) +
     (debts?.badminton.adhocDues?.length ?? 0) +
     simplifiedDrinkingDebts.transfers.length;
+
+  if (!isMockMode() && (!authReady || !canAccessClubData)) {
+    return <ClubAccessGate />;
+  }
 
   return (
     <Layout
@@ -310,6 +317,7 @@ export default function App() {
                     members={bootstrap.members}
                     settings={bootstrap.settings}
                     closedMonths={bootstrap.closedMonths || []}
+                    shuttleInventoryQty={monthlyBill?.fundSummary?.shuttleInventoryQty}
                     editingSession={editingSession}
                     prefillPlan={prefillPlan}
                     initialType={createInitialType}

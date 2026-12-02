@@ -7,6 +7,7 @@ import type {
   SessionDetailData,
   SettingsMap,
 } from '../types';
+import { formatShuttleStock } from '../utils/badmintonCost';
 import { formatDateVN } from '../utils/dateFilters';
 import { buildTransferContent, buildVietQrUrl, formatVND } from '../utils/vietqr';
 import type { VietQRModalData } from './VietQRModal';
@@ -146,18 +147,47 @@ export function SessionDetailPanel({
               </span>
             </p>
           ))}
-          <p className="text-slate-600">
-            • Cầu: {session.shuttle_qty} quả ={' '}
-            <span className="font-semibold">{formatVND(session.shuttle_amount)}</span>
-            {parsedCost.shuttleSource === 'CLUB_FUND' && session.shuttle_amount > 0 && (
-              <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
-                Cầu Quỹ nhóm
+          {(session.shuttle_qty > 0 || session.shuttle_amount > 0 || session.other_amount > 0) && (
+            <p className="text-slate-600 flex items-center gap-1.5 flex-wrap">
+              <span>
+                • Cầu: {formatShuttleStock(session.shuttle_qty, parsedCost.shuttlesPerTube ?? settings?.shuttles_per_tube ?? 12)}
+                {session.shuttle_amount > 0 && (
+                  <>
+                    {' '}= <span className="font-semibold">{formatVND(session.shuttle_amount)}</span>
+                  </>
+                )}
               </span>
-            )}
-            {session.other_amount > 0 && ` • Khác: ${formatVND(session.other_amount)}`}
-          </p>
+              {parsedCost.shuttleSource === 'CLUB_FUND' ? (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                  Trong Kho cầu CLB
+                </span>
+              ) : parsedCost.shuttleSource === 'PAYER' ? (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800">
+                  Mua ngoài
+                </span>
+              ) : null}
+              {session.other_amount > 0 && <span>• Khác: {formatVND(session.other_amount)}</span>}
+            </p>
+          )}
         </div>
       )}
+
+      {/* Chênh lệch làm tròn nhậu — chỉ Editor thấy (Chính sách #6) */}
+      {!isBadminton && isEditor && detail && detail.attendances.length > 0 && (() => {
+        const roundingDiff =
+          detail.attendances.reduce((s, a) => s + Math.round(Number(a.fee_amount) || 0), 0) -
+          Math.round(Number(session.total_amount) || 0);
+        if (roundingDiff === 0) return null;
+        return (
+          <div className="rounded-lg bg-rose-50/70 border border-rose-200 px-2.5 py-1.5 text-[11px] text-rose-900">
+            <strong>Chênh lệch làm tròn (chỉ Editor thấy):</strong>{' '}
+            <span className="font-bold">
+              {roundingDiff > 0 ? `+${formatVND(roundingDiff)}` : `−${formatVND(Math.abs(roundingDiff))}`}
+            </span>{' '}
+            — có thể du di bỏ qua hoặc ghi vào <em>Quỹ Liên hoan &gt; Tiền khác</em>.
+          </div>
+        );
+      })()}
 
       {loading ? (
         <p className="text-xs text-slate-500 py-1">Đang tải chi tiết buổi...</p>
