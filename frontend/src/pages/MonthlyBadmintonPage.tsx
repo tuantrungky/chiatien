@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  FileSpreadsheet,
   Loader2,
   Lock,
   PackagePlus,
@@ -45,6 +46,7 @@ import type {
   GuestStatsData,
   Member,
   MonthlyBillData,
+  Session,
   ShuttleContributionItem,
 } from '../types';
 import { formatShortDateVN, getTodayDateStr } from '../utils/dateFilters';
@@ -56,10 +58,12 @@ interface MonthlyBadmintonPageProps {
   bootstrap: BootstrapData | null;
   monthlyBill: MonthlyBillData | null;
   guestStats: GuestStatsData | null;
+  sessions?: Session[];
   activeMonth: string;
   onChangeMonth: (month: string) => void;
   onOpenQr: (data: VietQRModalData) => void;
   onRefreshAll: () => Promise<boolean>;
+  onOpenExport?: () => void;
 }
 
 function shiftMonthStr(monthStr: string, delta: number): string {
@@ -78,10 +82,12 @@ export function MonthlyBadmintonPage({
   bootstrap,
   monthlyBill,
   guestStats,
+  sessions = [],
   activeMonth,
   onChangeMonth,
   onOpenQr,
   onRefreshAll,
+  onOpenExport,
 }: MonthlyBadmintonPageProps) {
   const { isEditor, idToken, myMemberId, handleApiError } = useAuth();
   const navigate = useNavigate();
@@ -413,6 +419,16 @@ export function MonthlyBadmintonPage({
                   >
                     <Copy className="w-3 h-3" />
                     <span>Copy báo thu Zalo</span>
+                  </button>
+                )}
+                {onOpenExport && (
+                  <button
+                    type="button"
+                    onClick={onOpenExport}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3 h-3" />
+                    <span>Xuất Excel</span>
                   </button>
                 )}
                 <span
@@ -1371,8 +1387,8 @@ export function MonthlyBadmintonPage({
         />
       )}
 
-      {/* MODAL 3B: BỔ SUNG KHO CẦU CLB */}
-      {restockOpen && isEditor && (
+      {/* MODAL 3B: QUẢN LÝ & SỔ NHẬT KÝ KHO CẦU CLB */}
+      {restockOpen && (
         <ShuttleRestockModal
           activeMonth={activeMonth}
           currentStockQty={fundSummary?.shuttleInventoryQty ?? 0}
@@ -1380,6 +1396,8 @@ export function MonthlyBadmintonPage({
           members={members}
           existingTransactions={fundTransactions}
           existingContributions={contributions}
+          sessions={sessions}
+          isEditor={isEditor}
           onClose={() => setRestockOpen(false)}
           onSuccess={onRefreshAll}
         />

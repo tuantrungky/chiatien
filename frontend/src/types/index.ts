@@ -830,6 +830,7 @@ export interface SaveMonthlyContributionsPayload {
     contribution_timing?: ShuttleContributionTiming;
     settlement_mode?: ShuttleContributionSettlementMode;
     note?: string;
+    created_at?: string;
   }>;
 }
 
@@ -846,6 +847,7 @@ export interface SaveMonthlyFundTransactionsPayload {
     entry_type?: FundLedgerEntryType;
     shuttle_qty_delta?: number;
     member_id?: string;
+    created_at?: string;
   }>;
 }
 

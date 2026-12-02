@@ -1973,3 +1973,44 @@ export async function saveClubInviteConfig(
     }
   });
 }
+
+export async function fetchFullExportDataset(): Promise<ClubDataset> {
+  try {
+    const db = getFirebaseDb();
+    const [
+      settings,
+      membersSnap,
+      sessionsSnap,
+      attendanceSnap,
+      billsSnap,
+      duesSnap,
+      settlementsSnap,
+      fundLedgerSnap,
+    ] = await Promise.all([
+      fetchSettingsDoc(),
+      getDocs(collection(db, 'members')),
+      getDocs(collection(db, 'sessions')),
+      getDocs(collection(db, 'attendance')),
+      getDocs(collection(db, 'monthly_bills')),
+      getDocs(collection(db, 'monthly_dues')),
+      getDocs(collection(db, 'settlements')),
+      getDocs(collection(db, 'fund_ledger')).catch(() => null),
+    ]);
+
+    return {
+      settings,
+      members: snapToDocs<Member>(membersSnap),
+      sessions: snapToDocs<Session>(sessionsSnap),
+      attendance: snapToDocs<Attendance>(attendanceSnap),
+      monthly_bills: snapToDocs<MonthlyBill>(billsSnap),
+      monthly_dues: snapToDocs<MonthlyDue>(duesSnap),
+      settlements: snapToDocs<Settlement>(settlementsSnap),
+      fund_ledger: fundLedgerSnap ? snapToDocs<FundLedgerEntry>(fundLedgerSnap) : [],
+      schedule: [],
+      session_items: [],
+      editors: [],
+    };
+  } catch (err) {
+    mapFirebaseError(err);
+  }
+}

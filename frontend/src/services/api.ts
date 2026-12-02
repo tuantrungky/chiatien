@@ -43,7 +43,12 @@ import type {
 } from '../types';
 import { getActiveProviderMode } from './providerRegistry';
 import { gasProvider } from './providers/gasProvider';
-import { ApiClientError, type DataProvider, type DbProviderMode } from './providers/types';
+import {
+  ApiClientError,
+  type ClubDataset,
+  type DataProvider,
+  type DbProviderMode,
+} from './providers/types';
 
 export { ApiClientError };
 export type { DbProviderMode };
@@ -441,4 +446,21 @@ export async function saveClubInviteConfig(
   }
   const mod = await loadFirebaseSecurityModule();
   return mod.saveClubInviteConfig(idToken, payload);
+}
+
+export async function fetchExportDataset(): Promise<ClubDataset> {
+  const mode = getActiveProviderMode();
+  if (mode === 'firebase') {
+    const mod = await import('./providers/firebaseProvider');
+    return mod.fetchFullExportDataset();
+  }
+  if (mode === 'mock') {
+    const mod = await import('./providers/mockProvider');
+    return mod.fetchMockExportDataset();
+  }
+  throw new ApiClientError(
+    'BAD_REQUEST',
+    'Xuất Excel toàn bộ dữ liệu chỉ hỗ trợ trên backend Firebase hoặc Mock.',
+    400
+  );
 }

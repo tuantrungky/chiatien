@@ -237,13 +237,17 @@ export function TreasurerBalanceCard({
           >
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-bold text-teal-900">4. Kho Cầu CLB</span>
-              {isEditor && onOpenRestock ? (
+              {onOpenRestock ? (
                 <button
                   type="button"
                   onClick={onOpenRestock}
-                  className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-teal-700 hover:bg-teal-800 text-white cursor-pointer"
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md cursor-pointer ${
+                    isEditor
+                      ? 'bg-teal-700 hover:bg-teal-800 text-white'
+                      : 'bg-teal-100 hover:bg-teal-200 text-teal-800'
+                  }`}
                 >
-                  + Nhập cầu
+                  {isEditor ? 'Chỉnh / Sổ kho' : 'Sổ kho'}
                 </button>
               ) : (
                 <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-teal-100 text-teal-800">

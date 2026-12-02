@@ -11,6 +11,7 @@ import {
   Copy,
   Edit3,
   ExternalLink,
+  FileSpreadsheet,
   History,
   Home,
   Loader2,
@@ -74,6 +75,7 @@ interface DebtsAndSessionsPageProps {
   onRefreshAll: () => Promise<boolean>;
   onEditSession: (session: Session) => void;
   onCreateNewSession: (type: 'BADMINTON' | 'DRINKING') => void;
+  onOpenExport?: () => void;
 }
 
 type SessionTypeFilter = 'ALL' | 'BADMINTON' | 'BADMINTON_FIXED' | 'BADMINTON_ADHOC' | 'DRINKING';
@@ -99,6 +101,7 @@ export function DebtsAndSessionsPage({
   onRefreshAll,
   onEditSession,
   onCreateNewSession,
+  onOpenExport,
 }: DebtsAndSessionsPageProps) {
   const { isEditor, idToken, myMemberId, setMyMemberId, handleApiError } = useAuth();
   const toast = useToast();
@@ -706,7 +709,17 @@ export function DebtsAndSessionsPage({
               totalUnfilteredCount={filteredDebts.totalUnfilteredCount}
             />
 
-            <div className="flex items-center justify-end">
+            <div className="flex items-center justify-end gap-2 flex-wrap">
+              {onOpenExport && (
+                <button
+                  type="button"
+                  onClick={onOpenExport}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>Xuất Excel</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleCopyDebtsZalo()}

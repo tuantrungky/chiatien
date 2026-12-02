@@ -378,3 +378,12 @@ export const mockProvider: DataProvider = {
     return mockWriteDelay('manageEditors', plan.result);
   },
 };
+
+export function fetchMockExportDataset(): Promise<ClubDataset> {
+  return mockDelay({
+    ...structuredClone(mockDataset),
+    members: toPublicMembers(mockDataset.members, mockDataset.members_private),
+    editors: [],
+    members_private: undefined,
+  });
+}

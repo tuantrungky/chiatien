@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import {
   ArrowRightLeft,
   CalendarDays,
+  FileSpreadsheet,
   LayoutDashboard,
   Plus,
   RefreshCw,
@@ -34,6 +35,7 @@ interface LayoutProps {
   refreshing: boolean;
   lastUpdatedAt: number | null;
   onRefresh: () => void;
+  onOpenExport?: () => void;
   outstandingCount: number;
   children: ReactNode;
 }
@@ -94,6 +96,7 @@ export function Layout({
   refreshing,
   lastUpdatedAt,
   onRefresh,
+  onOpenExport,
   outstandingCount,
   children,
 }: LayoutProps) {
@@ -289,6 +292,18 @@ export function Layout({
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Thêm</span>
+                </button>
+              )}
+
+              {onOpenExport && (
+                <button
+                  type="button"
+                  onClick={onOpenExport}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 active:scale-[0.98] transition cursor-pointer"
+                  title="Xuất báo cáo Excel"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                  <span className="hidden sm:inline">Xuất Excel</span>
                 </button>
               )}
 

@@ -1711,4 +1711,90 @@ describe('domainEngine - SheetService.gs Parity', () => {
     expect(closedBillData.fundSummary?.expectedTreasurerBankCash).toBe(0);
     expect(closedBillData.bill.carry_out).toBe(0);
   });
+
+  it('Quản lý Kho cầu chi tiết Ống + Cái: Góp lẻ (1 ống 3 cái), Xuất dùng (-5) & Chỉnh tay (+2) giữ nguyên timestamp và ghi chú', () => {
+    let dsState = createTestDataset();
+    dsState.monthly_bills = [];
+    dsState.monthly_dues = [];
+    dsState.fund_ledger = [];
+    dsState.sessions = [];
+    dsState.attendance = [];
+    dsState.settings = {
+      ...dsState.settings,
+      shuttles_per_tube: 12,
+      shuttle_price: 25000,
+    };
+
+    // 1. Thành viên góp 1 ống 3 cái (15 cái = 1.25 ống) kèm created_at & ghi chú chi tiết
+    const contribPlan = planSaveMonthlyContributions(
+      dsState,
+      {
+        month: '2026-12',
+        contributions: [
+          {
+            id: 'CNT_MIX_1',
+            member_id: 'MEM_002',
+            member_name: 'Tuấn',
+            tube_qty: 1.25,
+            unit_price: 300000,
+            amount: 375000,
+            contribution_timing: 'PREV_MONTH',
+            settlement_mode: 'DEDUCT_NEXT_BILL',
+            note: '[Góp cầu (trừ T.sau) · 02/12 11:30 · Tuấn] Góp 1 ống 3 cái Hải Yến',
+            created_at: '2026-12-02T11:30:00+07:00',
+          },
+        ],
+      },
+      'admin.demo@example.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, contribPlan);
+
+    // 2. Xuất / Đã sử dụng 5 cái + Chỉnh tay tăng 2 cái (tổng biến động ledger: -5 + 2 = -3 cái)
+    const txPlan = planSaveMonthlyFundTransactions(
+      dsState,
+      {
+        month: '2026-12',
+        transactions: [
+          {
+            id: 'FND_OUT_1',
+            date: '2026-12-02',
+            type: 'EXPENSE',
+            entry_type: 'ADJUSTMENT',
+            fund_id: 'SHUTTLE_INVENTORY',
+            category: 'SHUTTLE_USAGE',
+            amount: 0,
+            shuttle_qty_delta: -5,
+            member_id: 'MEM_001',
+            note: '[Xuất / Đã dùng · 02/12 19:00 · Thảo] Mang 5 quả đánh giao lưu',
+            created_at: '2026-12-02T19:00:00+07:00',
+          },
+          {
+            id: 'FND_ADJ_1',
+            date: '2026-12-02',
+            type: 'INCOME',
+            entry_type: 'ADJUSTMENT',
+            fund_id: 'SHUTTLE_INVENTORY',
+            category: 'SHUTTLE_USAGE',
+            amount: 0,
+            shuttle_qty_delta: 2,
+            member_id: 'MEM_002',
+            note: '[Chỉnh tay tồn · 02/12 21:00 · Tuấn] Tìm thấy 2 quả còn mới trong túi',
+            created_at: '2026-12-02T21:00:00+07:00',
+          },
+        ],
+      },
+      'admin.demo@example.com'
+    );
+    dsState = applyMutationPlanToDataset(dsState, txPlan);
+
+    const billData = buildMonthlyBillData(dsState, '2026-12');
+    // 15 (góp) - 5 (xuất) + 2 (chỉnh tăng) = 12 cái (đúng 1 ống)
+    expect(billData.fundSummary?.shuttleInventoryQty).toBe(12);
+    expect(billData.contributions?.[0].created_at).toBe('2026-12-02T11:30:00+07:00');
+    expect(billData.contributions?.[0].note).toContain('Góp 1 ống 3 cái');
+    expect(billData.fundTransactions).toHaveLength(2);
+    expect(billData.fundTransactions?.[0].member_id).toBe('MEM_001');
+    expect(billData.fundTransactions?.[0].created_at).toBe('2026-12-02T19:00:00+07:00');
+    expect(billData.fundTransactions?.[1].shuttle_qty_delta).toBe(2);
+  });
 });

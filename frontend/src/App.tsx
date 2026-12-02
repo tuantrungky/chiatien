@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle } from 'lucide-react';
 import { ClubAccessGate } from './components/ClubAccessGate';
+import { ExcelExportModal } from './components/ExcelExportModal';
 import { GlobalSavingOverlay } from './components/GlobalSavingOverlay';
 import { Layout, type ActiveTab } from './components/Layout';
 import { MemberIdentityModal } from './components/MemberIdentityModal';
@@ -62,6 +63,7 @@ export default function App() {
   const activeTab = pathToTab(location.pathname);
 
   const [qrModalData, setQrModalData] = useState<VietQRModalData | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
   const [editingSession, setEditingSession] = useState<Session | null>(null);
   const [prefillPlan, setPrefillPlan] = useState<ScheduleDay | null>(null);
   const [createInitialType, setCreateInitialType] = useState<SessionType>('BADMINTON');
@@ -195,6 +197,7 @@ export default function App() {
       refreshing={refreshing}
       lastUpdatedAt={lastUpdatedAt}
       onRefresh={() => void handleManualRefresh()}
+      onOpenExport={() => setExportOpen(true)}
       outstandingCount={outstandingCount}
     >
       {error && (
@@ -285,6 +288,7 @@ export default function App() {
                   onRefreshAll={refreshAll}
                   onEditSession={handleEditSession}
                   onCreateNewSession={(t) => handleCreateNewSession(t)}
+                  onOpenExport={() => setExportOpen(true)}
                 />
               }
             />
@@ -296,10 +300,12 @@ export default function App() {
                   bootstrap={bootstrap}
                   monthlyBill={monthlyBill}
                   guestStats={guestStats}
+                  sessions={sessions}
                   activeMonth={activeMonth}
                   onChangeMonth={setActiveMonth}
                   onOpenQr={setQrModalData}
                   onRefreshAll={refreshAll}
+                  onOpenExport={() => setExportOpen(true)}
                 />
               }
             />
@@ -403,6 +409,16 @@ export default function App() {
       <ReauthModal />
 
       <MobileExitGuard />
+
+      {exportOpen && (
+        <ExcelExportModal
+          members={bootstrap?.members || []}
+          defaultPeriodMode={activeTab === 'dashboard' ? periodType : 'MONTH'}
+          defaultRefDate={refDate}
+          defaultMonth={activeMonth}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
 
       <GlobalSavingOverlay />
     </Layout>
