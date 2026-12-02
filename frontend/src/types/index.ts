@@ -192,6 +192,7 @@ export interface ClubFundTransaction {
   transfer_group_id?: string;
   ref_month?: string;
   shuttle_qty_delta?: number;
+  shuttle_unit_price?: number;
   member_id?: string;
   created_at?: string;
 }
@@ -207,11 +208,53 @@ export interface FundLedgerEntry {
   transfer_group_id: string;
   ref_month: string;
   shuttle_qty_delta?: number;
+  shuttle_unit_price?: number;
   member_id?: string;
   note: string;
   created_by: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface ShuttleLotUsage {
+  id: string;
+  date: string;
+  time?: string;
+  label: string;
+  qtyUsed: number;
+}
+
+export interface ShuttleInventoryLot {
+  lotId: string;
+  date: string;
+  time?: string;
+  sourceLabel: string;
+  ownerName: string;
+  memberId?: string;
+  initialQty: number;
+  remainingQty: number;
+  totalCost: number;
+  unitPrice: number; // đ/cái
+  tubePrice: number; // đ/ống
+  remainingValue: number;
+  note?: string;
+  usages: ShuttleLotUsage[];
+}
+
+export interface OperatingFundBreakdown {
+  carryIn: number;
+  collectedMainTotal: number;
+  guestPaidAmount: number;
+  clubFundShuttleCollected: number;
+  fundTransactionsNet: number;
+  paidVenueOutflow: number;
+  refundCreditsTotal: number;
+  paidFromFundContribsTotal: number;
+  billedTotal: number;
+  actualCost: number;
+  unpaidMainTotal: number;
+  unpaidGuestAmount: number;
+  unpaidClubFundShuttle: number;
 }
 
 export interface ClubFundSummary {
@@ -238,6 +281,8 @@ export interface ClubFundSummary {
   shuttleInventoryQty: number;
   shuttleInventoryAvgPrice: number;
   shuttleInventoryValue: number;
+  shuttleInventoryLots?: ShuttleInventoryLot[];
+  operatingBreakdown?: OperatingFundBreakdown;
   drinkingEventBalance: number;
   // Tổng hợp Cân đối Tài khoản Thủ quỹ
   expectedTreasurerBankCash: number;
@@ -846,6 +891,7 @@ export interface SaveMonthlyFundTransactionsPayload {
     fund_id?: FundAccountId;
     entry_type?: FundLedgerEntryType;
     shuttle_qty_delta?: number;
+    shuttle_unit_price?: number;
     member_id?: string;
     created_at?: string;
   }>;
@@ -914,4 +960,27 @@ export interface EditorSessionState {
   idToken: string;
   editor: VerifyEditorResponse;
   exp: number;
+}
+
+export type ResetAccountingMode = 'BY_PERIOD' | 'FULL_GOLIVE';
+
+export interface ResetAccountingPayload {
+  mode: ResetAccountingMode;
+  startDate?: string | null; // YYYY-MM-DD (dùng cho BY_PERIOD)
+  endDate?: string | null;   // YYYY-MM-DD (dùng cho BY_PERIOD)
+  includeSchedule?: boolean;
+  openingDate?: string;      // YYYY-MM-DD (dùng cho FULL_GOLIVE, VD '2027-01-01')
+  openingOperatingCash?: number;
+  openingReserveBalance?: number;
+  openingDrinkingBalance?: number;
+  openingShuttleTubes?: number;
+  openingShuttlePieces?: number;
+  openingShuttleTubePrice?: number;
+  openingShuttleDeductCash?: boolean;
+}
+
+export interface ResetAccountingResult {
+  deletedCounts: Record<string, number>;
+  createdOpeningEntries: number;
+  openingMonth?: string;
 }

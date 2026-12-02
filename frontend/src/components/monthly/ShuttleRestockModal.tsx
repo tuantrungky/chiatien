@@ -4,6 +4,7 @@ import {
   ArrowUpCircle,
   Clock,
   History,
+  Layers,
   PackagePlus,
   SlidersHorizontal,
   Trash2,
@@ -18,6 +19,7 @@ import type {
   Session,
   SettingsMap,
   ShuttleContributionItem,
+  ShuttleInventoryLot,
 } from '../../types';
 import { formatShuttleStock } from '../../utils/badmintonCost';
 import { formatShortDateVN, getTodayDateStr } from '../../utils/dateFilters';
@@ -33,6 +35,7 @@ export type AdjustMode = 'SET_ACTUAL' | 'DELTA';
 export interface ShuttleRestockModalProps {
   activeMonth: string;
   currentStockQty: number;
+  shuttleLots?: ShuttleInventoryLot[];
   settings?: SettingsMap;
   members: Member[];
   existingTransactions: ClubFundTransaction[];
@@ -91,6 +94,7 @@ function formatPiecesDelta(delta: number, perTube: number): string {
 export function ShuttleRestockModal({
   activeMonth,
   currentStockQty,
+  shuttleLots = [],
   settings,
   members,
   existingTransactions,
@@ -116,9 +120,10 @@ export function ShuttleRestockModal({
     [members]
   );
 
-  const [modalTab, setModalTab] = useState<'ACTION' | 'HISTORY'>(
-    isEditor ? 'ACTION' : 'HISTORY'
+  const [modalTab, setModalTab] = useState<'ACTION' | 'LOTS' | 'HISTORY'>(
+    isEditor ? 'ACTION' : 'LOTS'
   );
+  const [showAllLots, setShowAllLots] = useState<boolean>(false);
   const [actionMode, setActionMode] = useState<ShuttleActionMode>('IMPORT');
   const [importSource, setImportSource] = useState<ImportSourceType>('FUND_PURCHASE');
   const [adjustMode, setAdjustMode] = useState<AdjustMode>('SET_ACTUAL');
@@ -384,6 +389,7 @@ export function ShuttleRestockModal({
             category: 'SHUTTLE_PURCHASE',
             amount: computedAmount,
             shuttle_qty_delta: Math.abs(computedPiecesDelta),
+            shuttle_unit_price: Math.round(computedAmount / Math.max(1, Math.abs(computedPiecesDelta))),
             ...(chosenMember ? { member_id: chosenMember.member_id } : {}),
             note: fullNote,
             created_at: isoCreatedAt,
@@ -521,34 +527,48 @@ export function ShuttleRestockModal({
         </div>
 
         {/* Modal tabs */}
-        {isEditor && (
-          <div className="grid grid-cols-2 gap-1 bg-slate-100 p-1 rounded-xl">
+        <div className={`grid gap-1 bg-slate-100 p-1 rounded-xl ${isEditor ? 'grid-cols-3' : 'grid-cols-2'}`}>
+          {isEditor && (
             <button
               type="button"
               onClick={() => setModalTab('ACTION')}
-              className={`py-1.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
+              className={`py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition ${
                 modalTab === 'ACTION'
                   ? 'bg-white text-teal-800 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>Nhập / Xuất / Chỉnh kho</span>
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Nhập / Xuất</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setModalTab('HISTORY')}
-              className={`py-1.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition ${
-                modalTab === 'HISTORY'
-                  ? 'bg-white text-teal-800 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <History className="w-3.5 h-3.5" />
-              <span>Nhật ký kho ({historyItems.length})</span>
-            </button>
-          </div>
-        )}
+          )}
+          <button
+            type="button"
+            onClick={() => setModalTab('LOTS')}
+            className={`py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition ${
+              modalTab === 'LOTS'
+                ? 'bg-white text-teal-800 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">
+              Lô cầu ({shuttleLots.filter((l) => l.remainingQty > 0).length})
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setModalTab('HISTORY')}
+            className={`py-1.5 px-2 rounded-lg text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1 cursor-pointer transition ${
+              modalTab === 'HISTORY'
+                ? 'bg-white text-teal-800 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <History className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Nhật ký ({historyItems.length})</span>
+          </button>
+        </div>
 
         {/* TAB 1: NHẬP / XUẤT / CHỈNH TAY */}
         {modalTab === 'ACTION' && isEditor ? (
@@ -865,8 +885,143 @@ export function ShuttleRestockModal({
                 : 'Xác nhận Chỉnh tay Kho cầu'}
             </button>
           </form>
+        ) : modalTab === 'LOTS' ? (
+          /* TAB 2: LÔ CẦU CHI TIẾT THEO CHỦ / GIÁ (FIFO) */
+          (() => {
+            const visibleLots = showAllLots
+              ? [...shuttleLots].reverse()
+              : shuttleLots.filter((l) => l.remainingQty > 0);
+            const firstActiveId = shuttleLots.find((l) => l.remainingQty > 0)?.lotId;
+            return (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="text-slate-600">
+                    Định giá <strong>FIFO</strong> (dùng lô cũ trước, hiển thị đúng giá từng ống)
+                  </span>
+                  <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={showAllLots}
+                      onChange={(e) => setShowAllLots(e.target.checked)}
+                      className="accent-teal-700"
+                    />
+                    <span>Hiện cả lô đã hết</span>
+                  </label>
+                </div>
+
+                {visibleLots.length === 0 ? (
+                  <div className="rounded-2xl bg-slate-50 border border-slate-200 p-6 text-center text-xs text-slate-500">
+                    {showAllLots
+                      ? 'Chưa có lô cầu nào trong kho.'
+                      : 'Hiện không còn lô cầu nào tồn trong kho.'}
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-[55vh] overflow-y-auto pr-0.5">
+                    {visibleLots.map((lot) => {
+                      const pct =
+                        lot.initialQty > 0
+                          ? Math.max(0, Math.min(100, Math.round((lot.remainingQty / lot.initialQty) * 100)))
+                          : 0;
+                      const isNextFifo = lot.lotId === firstActiveId;
+                      return (
+                        <div
+                          key={lot.lotId}
+                          className={`rounded-2xl border p-3 space-y-2 ${
+                            lot.remainingQty <= 0
+                              ? 'bg-slate-50/70 border-slate-200 opacity-75'
+                              : isNextFifo
+                              ? 'bg-teal-50/50 border-teal-300'
+                              : 'bg-white border-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs font-extrabold text-slate-900">
+                                  {lot.ownerName}
+                                </span>
+                                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                                  {lot.sourceLabel}
+                                </span>
+                                {isNextFifo && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-teal-700 text-white">
+                                    Dùng tiếp theo (FIFO)
+                                  </span>
+                                )}
+                                {lot.remainingQty <= 0 && (
+                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-700">
+                                    Đã hết
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[11px] text-slate-500">
+                                Nhập: {formatShortDateVN(lot.date)}
+                                {lot.time ? ` ${lot.time}` : ''} · Giá:{' '}
+                                <strong className="text-slate-700">
+                                  {formatVND(lot.tubePrice)}/ống
+                                </strong>{' '}
+                                ({formatVND(Math.round(lot.unitPrice))}/cái)
+                              </p>
+                            </div>
+
+                            <div className="text-right shrink-0">
+                              <p
+                                className={`text-xs font-extrabold ${
+                                  lot.remainingQty > 0 ? 'text-teal-900' : 'text-slate-500'
+                                }`}
+                              >
+                                Còn {lot.remainingQty}/{lot.initialQty} cái
+                              </p>
+                              <p className="text-[11px] font-bold text-emerald-700">
+                                {formatVND(lot.remainingValue)}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${
+                                lot.remainingQty > 0 ? 'bg-teal-600' : 'bg-slate-400'
+                              }`}
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+
+                          {lot.note && (
+                            <p className="text-[11px] text-slate-600 leading-snug">{lot.note}</p>
+                          )}
+
+                          {lot.usages.length > 0 && (
+                            <div className="rounded-xl bg-white/80 border border-slate-200/80 px-2.5 py-2 space-y-1">
+                              <p className="text-[10px] font-bold text-slate-600 uppercase tracking-wide">
+                                Đã sử dụng từ lô này ({lot.usages.length} lần)
+                              </p>
+                              {lot.usages.map((u) => (
+                                <div
+                                  key={`${lot.lotId}-${u.id}`}
+                                  className="flex items-center justify-between gap-2 text-[11px] text-slate-700"
+                                >
+                                  <span className="truncate">
+                                    {formatShortDateVN(u.date)}
+                                    {u.time ? ` ${u.time}` : ''}: {u.label}
+                                  </span>
+                                  <span className="font-bold text-rose-600 shrink-0">
+                                    −{u.qtyUsed} cái
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()
         ) : (
-          /* TAB 2: NHẬT KÝ KHO CẦU */
+          /* TAB 3: NHẬT KÝ KHO CẦU */
           <div className="space-y-2.5">
             {historyItems.length === 0 ? (
               <div className="rounded-2xl bg-slate-50 border border-slate-200 p-6 text-center text-xs text-slate-500">

@@ -35,6 +35,7 @@ import type {
   SessionItemKind,
   SessionType,
   SettingsMap,
+  ShuttleInventoryLot,
   ShuttleSource,
   ShuttleUnit,
 } from '../types';
@@ -55,6 +56,7 @@ interface CreateSessionPageProps {
   settings: SettingsMap;
   closedMonths?: string[];
   shuttleInventoryQty?: number;
+  shuttleInventoryLots?: ShuttleInventoryLot[];
   editingSession: Session | null;
   prefillPlan: ScheduleDay | null;
   initialType?: SessionType;
@@ -79,6 +81,7 @@ export function CreateSessionPage({
   settings,
   closedMonths = [],
   shuttleInventoryQty,
+  shuttleInventoryLots = [],
   editingSession,
   prefillPlan,
   initialType = 'BADMINTON',
@@ -333,6 +336,29 @@ export function CreateSessionPage({
   const shuttleQtyPieces = Math.max(
     0,
     Math.round((Number(shuttleQtyStr) || 0) * (shuttleUnit === 'TUBE' ? shuttlesPerTube : 1))
+  );
+
+  // Khi đang sửa 1 buổi từng lấy cầu trong Kho CLB, cộng trả lại số cầu cũ vào tồn khả dụng để xem trước chuẩn
+  const editingPrevClubQty = useMemo(() => {
+    if (!editingSession || editingSession.type !== 'BADMINTON' || !editingSession.cost_detail) {
+      return 0;
+    }
+    try {
+      const parsed = JSON.parse(editingSession.cost_detail) as BadmintonCostDetail;
+      if (parsed?.shuttleSource === 'CLUB_FUND') {
+        return Math.max(0, Math.round(Number(editingSession.shuttle_qty) || 0));
+      }
+    } catch {
+      // ignore
+    }
+    return 0;
+  }, [editingSession]);
+
+  const effectiveAvailableStock =
+    shuttleInventoryQty !== undefined ? shuttleInventoryQty + editingPrevClubQty : undefined;
+  const activeFifoLot = useMemo(
+    () => shuttleInventoryLots.find((l) => l.remainingQty > 0) || null,
+    [shuttleInventoryLots]
   );
 
   const handleToggleShuttleUnit = (nextUnit: ShuttleUnit) => {
@@ -1215,26 +1241,59 @@ export function CreateSessionPage({
               </div>
             </div>
 
-            {shuttleSource === 'CLUB_FUND' &&
-              shuttleInventoryQty !== undefined &&
-              (shuttleInventoryQty <= 0 ||
-                (shuttleQtyPieces > 0 && shuttleInventoryQty < shuttleQtyPieces)) && (
-                <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[11px] text-rose-900 flex flex-wrap items-center justify-between gap-2">
+            {effectiveAvailableStock !== undefined && (
+              <div
+                className={`rounded-xl border px-3 py-2 text-[11px] space-y-1 ${
+                  shuttleSource === 'CLUB_FUND' &&
+                  (effectiveAvailableStock <= 0 ||
+                    (shuttleQtyPieces > 0 && effectiveAvailableStock < shuttleQtyPieces))
+                    ? 'bg-rose-50 border-rose-200 text-rose-900'
+                    : shuttleSource === 'CLUB_FUND'
+                    ? 'bg-teal-50/70 border-teal-200 text-teal-900'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    <strong>Cảnh báo Kho cầu:</strong> Hiện còn{' '}
-                    <strong>{formatShuttleStock(shuttleInventoryQty, shuttlesPerTube)}</strong>. Hãy
-                    vào mục <strong>Cầu Tháng → Bổ sung Kho cầu</strong> để mua/góp thêm hoặc chọn
-                    Mua ngoài.
+                    Kho cầu hiện có:{' '}
+                    <strong>{formatShuttleStock(effectiveAvailableStock, shuttlesPerTube)}</strong>
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setShuttleSource('PAYER')}
-                    className="px-2 py-1 rounded-lg bg-white border border-rose-300 text-rose-800 font-bold cursor-pointer shrink-0"
-                  >
-                    Đổi sang Mua ngoài
-                  </button>
+                  {shuttleSource === 'CLUB_FUND' ? (
+                    <span className="font-bold">
+                      {shuttleQtyPieces > 0
+                        ? `Trừ ${shuttleQtyPieces} cái → Còn ${formatShuttleStock(
+                            effectiveAvailableStock - shuttleQtyPieces,
+                            shuttlesPerTube
+                          )}`
+                        : 'Chọn số cầu để trừ kho'}
+                    </span>
+                  ) : (
+                    <span>Mua ngoài → Không trừ Kho CLB</span>
+                  )}
                 </div>
-              )}
+                {shuttleSource === 'CLUB_FUND' && activeFifoLot && (
+                  <p className="text-[10px] opacity-90">
+                    Đang dùng lô (FIFO): <strong>{activeFifoLot.ownerName}</strong> ({activeFifoLot.sourceLabel} · {formatVND(activeFifoLot.tubePrice)}/ống · còn {activeFifoLot.remainingQty}/{activeFifoLot.initialQty} cái)
+                  </p>
+                )}
+                {shuttleSource === 'CLUB_FUND' &&
+                  (effectiveAvailableStock <= 0 ||
+                    (shuttleQtyPieces > 0 && effectiveAvailableStock < shuttleQtyPieces)) && (
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-rose-200/70">
+                      <span className="font-semibold">
+                        Kho không đủ cầu — vào Tháng cầu để Bổ sung Kho hoặc đổi sang Mua ngoài.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShuttleSource('PAYER')}
+                        className="px-2 py-1 rounded-lg bg-white border border-rose-300 text-rose-800 font-bold cursor-pointer shrink-0"
+                      >
+                        Đổi sang Mua ngoài
+                      </button>
+                    </div>
+                  )}
+              </div>
+            )}
           </div>
         </section>
       )}
@@ -1506,26 +1565,59 @@ export function CreateSessionPage({
               </button>
             </div>
 
-            {shuttleSource === 'CLUB_FUND' &&
-              shuttleInventoryQty !== undefined &&
-              (shuttleInventoryQty <= 0 ||
-                (shuttleQtyPieces > 0 && shuttleInventoryQty < shuttleQtyPieces)) && (
-                <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[11px] text-rose-900 flex flex-wrap items-center justify-between gap-2">
+            {effectiveAvailableStock !== undefined && (
+              <div
+                className={`rounded-xl border px-3 py-2 text-[11px] space-y-1 ${
+                  shuttleSource === 'CLUB_FUND' &&
+                  (effectiveAvailableStock <= 0 ||
+                    (shuttleQtyPieces > 0 && effectiveAvailableStock < shuttleQtyPieces))
+                    ? 'bg-rose-50 border-rose-200 text-rose-900'
+                    : shuttleSource === 'CLUB_FUND'
+                    ? 'bg-teal-50/70 border-teal-200 text-teal-900'
+                    : 'bg-slate-50 border-slate-200 text-slate-700'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <span>
-                    <strong>Cảnh báo Kho cầu:</strong> Hiện còn{' '}
-                    <strong>{formatShuttleStock(shuttleInventoryQty, shuttlesPerTube)}</strong>. Hãy
-                    vào <strong>Cầu Tháng → Bổ sung Kho cầu</strong> để mua/góp thêm hoặc chọn
-                    Mua ngoài.
+                    Kho cầu hiện có:{' '}
+                    <strong>{formatShuttleStock(effectiveAvailableStock, shuttlesPerTube)}</strong>
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setShuttleSource('PAYER')}
-                    className="px-2 py-1 rounded-lg bg-white border border-rose-300 text-rose-800 font-bold cursor-pointer shrink-0"
-                  >
-                    Đổi sang Mua ngoài
-                  </button>
+                  {shuttleSource === 'CLUB_FUND' ? (
+                    <span className="font-bold">
+                      {shuttleQtyPieces > 0
+                        ? `Trừ ${shuttleQtyPieces} cái → Còn ${formatShuttleStock(
+                            effectiveAvailableStock - shuttleQtyPieces,
+                            shuttlesPerTube
+                          )}`
+                        : 'Chọn số cầu để trừ kho'}
+                    </span>
+                  ) : (
+                    <span>Mua ngoài → Không trừ Kho CLB</span>
+                  )}
                 </div>
-              )}
+                {shuttleSource === 'CLUB_FUND' && activeFifoLot && (
+                  <p className="text-[10px] opacity-90">
+                    Đang dùng lô (FIFO): <strong>{activeFifoLot.ownerName}</strong> ({activeFifoLot.sourceLabel} · {formatVND(activeFifoLot.tubePrice)}/ống · còn {activeFifoLot.remainingQty}/{activeFifoLot.initialQty} cái)
+                  </p>
+                )}
+                {shuttleSource === 'CLUB_FUND' &&
+                  (effectiveAvailableStock <= 0 ||
+                    (shuttleQtyPieces > 0 && effectiveAvailableStock < shuttleQtyPieces)) && (
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-rose-200/70">
+                      <span className="font-semibold">
+                        Kho không đủ cầu — vào Tháng cầu để Bổ sung Kho hoặc đổi sang Mua ngoài.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShuttleSource('PAYER')}
+                        className="px-2 py-1 rounded-lg bg-white border border-rose-300 text-rose-800 font-bold cursor-pointer shrink-0"
+                      >
+                        Đổi sang Mua ngoài
+                      </button>
+                    </div>
+                  )}
+              </div>
+            )}
 
             {shuttleSource === 'CLUB_FUND' && badmintonCost.shuttleAmount > 0 && (
               <p className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2 leading-snug">

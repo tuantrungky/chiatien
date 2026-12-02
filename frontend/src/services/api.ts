@@ -26,6 +26,8 @@ import type {
   MonthlyBillData,
   ParseBillAIResponse,
   PeriodType,
+  ResetAccountingPayload,
+  ResetAccountingResult,
   SaveMonthlyContributionsPayload,
   SaveMonthlyFundTransactionsPayload,
   ScheduleData,
@@ -461,6 +463,26 @@ export async function fetchExportDataset(): Promise<ClubDataset> {
   throw new ApiClientError(
     'BAD_REQUEST',
     'Xuất Excel toàn bộ dữ liệu chỉ hỗ trợ trên backend Firebase hoặc Mock.',
+    400
+  );
+}
+
+export async function resetAccountingData(
+  idToken: string,
+  payload: ResetAccountingPayload
+): Promise<ResetAccountingResult> {
+  const mode = getActiveProviderMode();
+  if (mode === 'firebase') {
+    const mod = await import('./providers/firebaseProvider');
+    return mod.resetAccountingDataOnFirestore(idToken, payload);
+  }
+  if (mode === 'mock') {
+    const mod = await import('./providers/mockProvider');
+    return mod.resetMockAccountingData(idToken, payload);
+  }
+  throw new ApiClientError(
+    'BAD_REQUEST',
+    'Chức năng Reset dữ liệu kế toán chỉ hỗ trợ trên backend Firebase hoặc Mock.',
     400
   );
 }

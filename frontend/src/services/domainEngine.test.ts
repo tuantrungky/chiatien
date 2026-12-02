@@ -6,6 +6,7 @@ import {
   buildDebtsData,
   buildGuestStatsData,
   buildMonthlyBillData,
+  computeResetTargetIds,
   planCloseMonth,
   planConfirmPayment,
   planCreateSession,
@@ -15,6 +16,7 @@ import {
   planLinkMemberEmail,
   planManageEditors,
   planMarkDuePaid,
+  planResetAccounting,
   planSaveMonthlyContributions,
   planSaveMonthlyFundTransactions,
   planTransferBetweenFunds,
@@ -1796,5 +1798,168 @@ describe('domainEngine - SheetService.gs Parity', () => {
     expect(billData.fundTransactions?.[0].member_id).toBe('MEM_001');
     expect(billData.fundTransactions?.[0].created_at).toBe('2026-12-02T19:00:00+07:00');
     expect(billData.fundTransactions?.[1].shuttle_qty_delta).toBe(2);
+  });
+
+  it('FIFO Kho cầu tách riêng giá từng lô: hết 2 ống 240k và còn nguyên 6 ống 310k = 1.860.000đ', () => {
+    const ds = createTestDataset();
+    ds.sessions = [];
+    ds.attendance = [];
+    ds.session_items = [];
+    ds.monthly_bills = [];
+    ds.monthly_dues = [];
+    ds.settlements = [];
+    ds.fund_ledger = [
+      {
+        entry_id: 'FLG_LOT_OLD',
+        date: '2026-11-05',
+        month: '2026-11',
+        fund_id: 'SHUTTLE_INVENTORY',
+        entry_type: 'EXPENSE',
+        category: 'SHUTTLE_PURCHASE',
+        amount: 480000,
+        transfer_group_id: '',
+        ref_month: '',
+        shuttle_qty_delta: 24,
+        shuttle_unit_price: 20000,
+        note: 'Mua 2 ống lô cũ 240k/ống',
+        created_by: 'admin.demo@example.com',
+        created_at: '2026-11-05T10:00:00+07:00',
+        updated_at: '2026-11-05T10:00:00+07:00',
+      },
+      {
+        entry_id: 'FLG_LOT_NEW',
+        date: '2026-12-01',
+        month: '2026-12',
+        fund_id: 'SHUTTLE_INVENTORY',
+        entry_type: 'EXPENSE',
+        category: 'SHUTTLE_PURCHASE',
+        amount: 1860000,
+        transfer_group_id: '',
+        ref_month: '',
+        shuttle_qty_delta: 72,
+        shuttle_unit_price: 25833,
+        note: 'Mua 6 ống lô mới 310k/ống',
+        created_by: 'admin.demo@example.com',
+        created_at: '2026-12-01T10:00:00+07:00',
+        updated_at: '2026-12-01T10:00:00+07:00',
+      },
+    ];
+
+    const sessionPlan = planCreateSession(
+      ds,
+      {
+        date: '2026-11-20',
+        type: 'BADMINTON',
+        title: 'Buổi tiêu thụ hết lô 240k',
+        billingMode: 'MONTHLY',
+        totalAmount: 200000,
+        attendeeIds: ['MEM_001', 'MEM_002'],
+        payerId: 'MEM_001',
+        shuttleQty: 24,
+        shuttleSource: 'CLUB_FUND',
+        courtAmount: 200000,
+        costDetail: {
+          courtLines: [],
+          shuttlePrice: 20000,
+          courtOverride: false,
+          shuttleOverride: false,
+          totalOverride: false,
+          shuttleSource: 'CLUB_FUND',
+          shuttleUnit: 'PIECE',
+          shuttlesPerTube: 12,
+        },
+      },
+      'admin.demo@example.com'
+    );
+    const nextDs = applyMutationPlanToDataset(ds, sessionPlan);
+    const billData = buildMonthlyBillData(nextDs, '2026-12');
+
+    expect(billData.fundSummary?.shuttleInventoryQty).toBe(72);
+    expect(billData.fundSummary?.shuttleInventoryValue).toBe(1860000);
+    const lots = billData.fundSummary?.shuttleInventoryLots || [];
+    expect(lots).toHaveLength(2);
+    expect(lots[0].lotId).toBe('FLG_LOT_OLD');
+    expect(lots[0].remainingQty).toBe(0);
+    expect(lots[0].usages.length).toBeGreaterThan(0);
+    expect(lots[1].lotId).toBe('FLG_LOT_NEW');
+    expect(lots[1].remainingQty).toBe(72);
+    expect(lots[1].remainingValue).toBe(1860000);
+  });
+
+  it('planResetAccounting (FULL_GOLIVE) xóa sổ demo, giữ thành viên/cài đặt và mở sổ sạch 2027-01', () => {
+    const ds = createTestDataset();
+    const origMemberCount = ds.members.length;
+    const origEditorCount = ds.editors.length;
+
+    const resetPlan = planResetAccounting(
+      ds,
+      {
+        mode: 'FULL_GOLIVE',
+        includeSchedule: true,
+        openingDate: '2027-01-01',
+        openingOperatingCash: 500000,
+        openingReserveBalance: 1200000,
+        openingDrinkingBalance: 300000,
+        openingShuttleTubes: 6,
+        openingShuttlePieces: 0,
+        openingShuttleTubePrice: 310000,
+        openingShuttleDeductCash: false,
+      },
+      'admin.demo@example.com',
+      'ADMIN'
+    );
+    const nextDs = applyMutationPlanToDataset(ds, resetPlan);
+
+    expect(nextDs.members).toHaveLength(origMemberCount);
+    expect(nextDs.editors).toHaveLength(origEditorCount);
+    expect(nextDs.settings.club_name).toBe(ds.settings.club_name);
+    expect(nextDs.sessions).toHaveLength(0);
+    expect(nextDs.attendance).toHaveLength(0);
+    expect(nextDs.settlements).toHaveLength(0);
+    expect(nextDs.monthly_dues).toHaveLength(0);
+    expect(nextDs.schedule).toHaveLength(0);
+
+    const jan2027 = buildMonthlyBillData(nextDs, '2027-01');
+    expect(jan2027.bill.carry_in).toBe(500000);
+    expect(jan2027.fundSummary?.reserveBalance).toBe(1200000);
+    expect(jan2027.fundSummary?.drinkingEventBalance).toBe(300000);
+    expect(jan2027.fundSummary?.shuttleInventoryQty).toBe(72);
+    expect(jan2027.fundSummary?.shuttleInventoryCashNet).toBe(0);
+    expect(jan2027.fundSummary?.shuttleInventoryValue).toBeGreaterThan(0);
+  });
+
+  it('planResetAccounting chặn EDITOR và BY_PERIOD tách đúng phạm vi Ngày vs Tháng', () => {
+    const ds = createTestDataset();
+    expect(() =>
+      planResetAccounting(
+        ds,
+        { mode: 'FULL_GOLIVE', openingDate: '2027-01-01' },
+        'editor@example.com',
+        'EDITOR'
+      )
+    ).toThrow(/FORBIDDEN/);
+
+    const sampleDate = ds.sessions[0]?.date || '2026-11-23';
+    const sampleMonth = sampleDate.slice(0, 7);
+
+    // Xóa 1 Ngày: không xóa monthly_bills & monthly_dues của tháng đó
+    const dayTargets = computeResetTargetIds(ds, {
+      mode: 'BY_PERIOD',
+      startDate: sampleDate,
+      endDate: sampleDate,
+      includeSchedule: false,
+    });
+    expect(dayTargets.sessions.length).toBeGreaterThan(0);
+    expect(dayTargets.monthly_bills).toHaveLength(0);
+    expect(dayTargets.monthly_dues).toHaveLength(0);
+
+    // Xóa trọn Tháng: xóa luôn monthly_bills & monthly_dues thuộc tháng đó
+    const monthTargets = computeResetTargetIds(ds, {
+      mode: 'BY_PERIOD',
+      startDate: `${sampleMonth}-01`,
+      endDate: `${sampleMonth}-31`,
+      includeSchedule: true,
+    });
+    expect(monthTargets.monthly_bills).toContain(sampleMonth);
   });
 });

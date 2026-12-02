@@ -641,7 +641,8 @@ export function prepareClubExportModel(
   const openingDataset = range.startDate
     ? filterDatasetUpToDate(dataset, range.startDate, false)
     : null;
-  const openingMonth = range.startDate ? prevMonthStr(range.startDate.slice(0, 7)) : targetMonth;
+  const startMonth = range.startDate ? range.startDate.slice(0, 7) : targetMonth;
+  const openingMonth = range.startDate ? prevMonthStr(startMonth) : targetMonth;
   const openingFund = openingDataset
     ? buildMonthlyBillData(openingDataset, openingMonth).fundSummary!
     : null;
@@ -657,7 +658,18 @@ export function prepareClubExportModel(
       .reduce((s, e) => s + getFundEntrySignedAmount(e), 0);
 
   const operatingClosing = closingFund.operatingCashBalance;
-  const operatingOpening = openingFund ? openingFund.operatingCashBalance : 0;
+  const operatingOpening = (() => {
+    if (!range.startDate) return 0;
+    if (range.startDate === `${startMonth}-01`) {
+      if (startMonth === targetMonth) {
+        return closingBillData.bill.carry_in;
+      }
+      return buildMonthlyBillData(dataset, startMonth).bill.carry_in;
+    }
+    return openingDataset
+      ? buildMonthlyBillData(openingDataset, startMonth).fundSummary!.operatingCashBalance
+      : 0;
+  })();
   const reserveClosing = closingFund.reserveBalance;
   const reserveInPeriod = sumPeriodFund('RESERVE_FUND');
   const reserveOpening = range.startDate ? reserveClosing - reserveInPeriod : 0;

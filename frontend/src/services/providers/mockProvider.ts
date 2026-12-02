@@ -17,6 +17,8 @@ import type {
   MonthlyBillData,
   ParseBillAIResponse,
   PeriodType,
+  ResetAccountingPayload,
+  ResetAccountingResult,
   SaveMonthlyContributionsPayload,
   SaveMonthlyFundTransactionsPayload,
   ScheduleData,
@@ -51,6 +53,7 @@ import {
   planLinkMemberEmail,
   planManageEditors,
   planMarkDuePaid,
+  planResetAccounting,
   planSaveMonthlyContributions,
   planSaveMonthlyFundTransactions,
   planTransferBetweenFunds,
@@ -386,4 +389,14 @@ export function fetchMockExportDataset(): Promise<ClubDataset> {
     editors: [],
     members_private: undefined,
   });
+}
+
+export function resetMockAccountingData(
+  idToken: string,
+  payload: ResetAccountingPayload
+): Promise<ResetAccountingResult> {
+  const actor = resolveMockActor(idToken);
+  const plan = planResetAccounting(mockDataset, payload, actor.email, actor.role);
+  mockDataset = applyMutationPlanToDataset(mockDataset, plan);
+  return mockWriteDelay('resetAccountingData', plan.result);
 }

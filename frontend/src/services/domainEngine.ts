@@ -34,7 +34,10 @@ import type {
   MonthlyBillData,
   MonthlyBillDetail,
   MonthlyDue,
+  OperatingFundBreakdown,
   PeriodType,
+  ResetAccountingPayload,
+  ResetAccountingResult,
   SaveMonthlyContributionsPayload,
   SaveMonthlyFundTransactionsPayload,
   ScheduleData,
@@ -50,6 +53,7 @@ import type {
   ShuttleContributionItem,
   ShuttleContributionSettlementMode,
   ShuttleContributionTiming,
+  ShuttleInventoryLot,
   TransferFundsPayload,
   UpdateMonthlyBillChecklistPayload,
   UpdateScheduleDayPayload,
@@ -272,6 +276,9 @@ export function fundLedgerEntryToTransaction(e: FundLedgerEntry): ClubFundTransa
     ...(e.shuttle_qty_delta !== undefined && e.shuttle_qty_delta !== 0
       ? { shuttle_qty_delta: Math.round(Number(e.shuttle_qty_delta) || 0) }
       : {}),
+    ...(e.shuttle_unit_price !== undefined && Number(e.shuttle_unit_price) > 0
+      ? { shuttle_unit_price: Math.round(Number(e.shuttle_unit_price)) }
+      : {}),
     ...(e.member_id ? { member_id: String(e.member_id).trim() } : {}),
     created_at: e.created_at || '',
   };
@@ -288,6 +295,7 @@ export function normalizeFundTransactionsList(
     const it = (rawIt || {}) as Record<string, unknown>;
     const rawNum = Math.round(Number(it.amount) || 0);
     const qtyDelta = Math.round(Number(it.shuttle_qty_delta ?? it.shuttleQtyDelta ?? 0) || 0);
+    const unitPrice = Math.max(0, Math.round(Number(it.shuttle_unit_price ?? it.shuttleUnitPrice ?? 0) || 0));
     if (rawNum === 0 && qtyDelta === 0) return;
     const rawType = String(it.type || '').trim().toUpperCase();
     const fallbackType: FundTransactionType =
@@ -321,6 +329,7 @@ export function normalizeFundTransactionsList(
       ...(it.transfer_group_id ? { transfer_group_id: String(it.transfer_group_id) } : {}),
       ...(it.ref_month ? { ref_month: String(it.ref_month) } : {}),
       ...(qtyDelta !== 0 ? { shuttle_qty_delta: qtyDelta } : {}),
+      ...(unitPrice > 0 ? { shuttle_unit_price: unitPrice } : {}),
       ...(memberId ? { member_id: memberId } : {}),
       created_at: String(it.created_at || now),
     });
@@ -335,6 +344,7 @@ export function collectEffectiveFundLedgerEntries(dataset: ClubDataset): FundLed
     const entryType = normalizeFundLedgerEntryType(raw.entry_type);
     const rawAmt = Math.round(Number(raw.amount) || 0);
     const qtyDelta = Math.round(Number(raw.shuttle_qty_delta ?? 0) || 0);
+    const unitPrice = Math.max(0, Math.round(Number(raw.shuttle_unit_price ?? 0) || 0));
     if (rawAmt === 0 && qtyDelta === 0) continue;
     const date = /^\d{4}-\d{2}-\d{2}$/.test(String(raw.date || '').trim())
       ? String(raw.date).trim()
@@ -355,6 +365,7 @@ export function collectEffectiveFundLedgerEntries(dataset: ClubDataset): FundLed
       transfer_group_id: String(raw.transfer_group_id || ''),
       ref_month: String(raw.ref_month || ''),
       ...(qtyDelta !== 0 ? { shuttle_qty_delta: qtyDelta } : {}),
+      ...(unitPrice > 0 ? { shuttle_unit_price: unitPrice } : {}),
       ...(memberId ? { member_id: memberId } : {}),
       note: String(raw.note || '').trim(),
       created_by: String(raw.created_by || ''),
@@ -939,23 +950,75 @@ export function buildMonthlyBillData(
   }
   const clearingNetHeld = clearingUnreconciledIn - clearingUnreconciledOut;
 
-  // Giai đoạn 3: Kho Cầu CLB (SHUTTLE_INVENTORY) & Quỹ Liên hoan (DRINKING_EVENT_FUND)
+  // Giai đoạn 3: Kho Cầu CLB (SHUTTLE_INVENTORY — định giá chuẩn FIFO từng lô) & Quỹ Liên hoan
   const defaultPerTube = dataset.settings.shuttles_per_tube === 10 ? 10 : 12;
+  const defaultPiecePrice = Math.max(0, Math.round(Number(dataset.settings.shuttle_price) || 25000));
   let shuttleInventoryCashNet = 0;
-  let purchasedQty = 0;
-  let purchasedCost = 0;
   let ledgerQtyNet = 0;
+
+  interface InternalLot extends ShuttleInventoryLot {
+    sortKey: string;
+  }
+  const inflowLots: InternalLot[] = [];
+  const outflows: Array<{ id: string; date: string; time?: string; sortKey: string; label: string; qty: number }> = [];
+
+  const extractTime = (iso?: string): string => {
+    const m = String(iso || '').match(/T(\d{2}:\d{2})/);
+    return m ? m[1] : '';
+  };
+
   for (const e of allLedger) {
     if (e.fund_id !== 'SHUTTLE_INVENTORY') continue;
     const signed = getFundEntrySignedAmount(e);
     shuttleInventoryCashNet += signed;
     const qDelta = Math.round(Number(e.shuttle_qty_delta) || 0);
     ledgerQtyNet += qDelta;
-    if (e.category === 'SHUTTLE_PURCHASE' && qDelta > 0) {
-      purchasedQty += qDelta;
-      purchasedCost += Math.abs(signed);
+    const tStr = extractTime(e.created_at);
+
+    if (qDelta > 0) {
+      const totalCost = Math.abs(signed);
+      const explicitUnit = Number(e.shuttle_unit_price) || 0;
+      const unitPrice =
+        totalCost > 0 ? totalCost / qDelta : explicitUnit > 0 ? explicitUnit : defaultPiecePrice;
+      const tubePrice = Math.round(unitPrice * defaultPerTube);
+      const ownerName = e.member_id
+        ? membersMap.get(e.member_id)?.name || e.member_id
+        : 'Quỹ CLB';
+      const sourceLabel =
+        e.category === 'SHUTTLE_PURCHASE' && totalCost === 0
+          ? 'Tồn đầu kỳ'
+          : e.category === 'SHUTTLE_PURCHASE'
+          ? 'Quỹ CLB mua'
+          : 'Chỉnh tăng kho';
+      inflowLots.push({
+        lotId: e.entry_id,
+        date: e.date,
+        time: tStr || undefined,
+        sortKey: `${e.date}T${tStr || '08:00'}_${e.entry_id}`,
+        sourceLabel,
+        ownerName,
+        memberId: e.member_id || undefined,
+        initialQty: qDelta,
+        remainingQty: qDelta,
+        totalCost: totalCost > 0 ? totalCost : Math.round(qDelta * unitPrice),
+        unitPrice,
+        tubePrice,
+        remainingValue: totalCost > 0 ? totalCost : Math.round(qDelta * unitPrice),
+        note: e.note || '',
+        usages: [],
+      });
+    } else if (qDelta < 0) {
+      outflows.push({
+        id: e.entry_id,
+        date: e.date,
+        time: tStr || undefined,
+        sortKey: `${e.date}T${tStr || '21:00'}_${e.entry_id}`,
+        label: e.note || 'Xuất / Kiểm kê kho',
+        qty: Math.abs(qDelta),
+      });
     }
   }
+
   for (const b of dataset.monthly_bills || []) {
     if (!b?.shuttle_contributions) continue;
     const billPerTube = (() => {
@@ -977,16 +1040,39 @@ export function buildMonthlyBillData(
       if (pieces <= 0) continue;
       ledgerQtyNet += pieces;
       const amt = Math.max(0, Math.round(Number(c.amount) || 0));
-      if (amt > 0) {
-        purchasedQty += pieces;
-        purchasedCost += amt;
-      }
+      const unitPrice = amt > 0 ? amt / pieces : defaultPiecePrice;
+      const tubePrice =
+        Number(c.unit_price) > 0
+          ? Math.round(Number(c.unit_price))
+          : Math.round(unitPrice * billPerTube);
+      const cDate =
+        c.created_at && /^\d{4}-\d{2}-\d{2}/.test(c.created_at)
+          ? c.created_at.slice(0, 10)
+          : `${b.month}-01`;
+      const tStr = extractTime(c.created_at);
+      const ownerName = c.member_name || membersMap.get(c.member_id)?.name || c.member_id;
+      inflowLots.push({
+        lotId: c.id,
+        date: cDate,
+        time: tStr || undefined,
+        sortKey: `${cDate}T${tStr || '09:00'}_${c.id}`,
+        sourceLabel:
+          c.settlement_mode === 'PAID_FROM_FUND'
+            ? 'Mua ngoài (Quỹ hoàn)'
+            : 'Thành viên góp cầu',
+        ownerName,
+        memberId: c.member_id,
+        initialQty: pieces,
+        remainingQty: pieces,
+        totalCost: amt > 0 ? amt : Math.round(pieces * unitPrice),
+        unitPrice,
+        tubePrice,
+        remainingValue: amt > 0 ? amt : Math.round(pieces * unitPrice),
+        note: c.note || '',
+        usages: [],
+      });
     }
   }
-  const shuttleInventoryAvgPrice =
-    purchasedQty > 0 && purchasedCost > 0
-      ? Math.round(purchasedCost / purchasedQty)
-      : Math.max(0, Math.round(Number(dataset.settings.shuttle_price) || 25000));
 
   let clubShuttleUsedQty = 0;
   for (const s of dataset.sessions) {
@@ -995,14 +1081,92 @@ export function buildMonthlyBillData(
     try {
       const parsed = JSON.parse(s.cost_detail) as { shuttleSource?: string };
       if (parsed?.shuttleSource === 'CLUB_FUND') {
-        clubShuttleUsedQty += Math.max(0, Math.round(Number(s.shuttle_qty) || 0));
+        const usedQty = Math.max(0, Math.round(Number(s.shuttle_qty) || 0));
+        clubShuttleUsedQty += usedQty;
+        if (usedQty > 0) {
+          const tStr = extractTime(s.created_at);
+          outflows.push({
+            id: s.session_id,
+            date: s.date,
+            time: tStr || undefined,
+            sortKey: `${s.date}T${tStr || '20:00'}_${s.session_id}`,
+            label: s.title || `Buổi ${s.date}`,
+            qty: usedQty,
+          });
+        }
       }
     } catch {
       // ignore invalid cost_detail
     }
   }
+
+  inflowLots.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+  outflows.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+
+  // Tiêu thụ từng lô theo thứ tự FIFO (Nhập trước — Xuất trước)
+  let lotIdx = 0;
+  for (const out of outflows) {
+    let rem = out.qty;
+    while (rem > 0 && lotIdx < inflowLots.length) {
+      const lot = inflowLots[lotIdx];
+      if (lot.remainingQty <= 0) {
+        lotIdx += 1;
+        continue;
+      }
+      const take = Math.min(rem, lot.remainingQty);
+      lot.remainingQty -= take;
+      rem -= take;
+      lot.usages.push({
+        id: out.id,
+        date: out.date,
+        time: out.time,
+        label: out.label,
+        qtyUsed: take,
+      });
+      if (lot.remainingQty <= 0) {
+        lotIdx += 1;
+      }
+    }
+  }
+
+  for (const lot of inflowLots) {
+    if (lot.remainingQty <= 0) {
+      lot.remainingValue = 0;
+    } else if (lot.remainingQty === lot.initialQty && lot.totalCost > 0) {
+      lot.remainingValue = lot.totalCost;
+    } else {
+      lot.remainingValue = Math.round(lot.remainingQty * lot.unitPrice);
+    }
+  }
+
+  const shuttleInventoryLots: ShuttleInventoryLot[] = inflowLots.map(
+    ({ sortKey: _sk, ...rest }) => rest
+  );
   const shuttleInventoryQty = ledgerQtyNet - clubShuttleUsedQty;
-  const shuttleInventoryValue = Math.max(0, shuttleInventoryQty) * shuttleInventoryAvgPrice;
+  const shuttleInventoryValue =
+    shuttleInventoryQty > 0
+      ? shuttleInventoryLots.reduce((sum, l) => sum + l.remainingValue, 0)
+      : 0;
+  const shuttleInventoryAvgPrice =
+    shuttleInventoryQty > 0
+      ? Math.round(shuttleInventoryValue / shuttleInventoryQty)
+      : defaultPiecePrice;
+
+  const operatingBreakdown: OperatingFundBreakdown = {
+    carryIn,
+    collectedMainTotal,
+    guestPaidAmount: paidAmount,
+    clubFundShuttleCollected,
+    fundTransactionsNet,
+    paidVenueOutflow,
+    refundCreditsTotal,
+    paidFromFundContribsTotal,
+    billedTotal,
+    actualCost,
+    unpaidMainTotal,
+    unpaidGuestAmount: unpaidAmount,
+    unpaidClubFundShuttle,
+  };
 
   const drinkingEventBalance = allLedger
     .filter((e) => e.fund_id === 'DRINKING_EVENT_FUND')
@@ -1047,6 +1211,8 @@ export function buildMonthlyBillData(
     shuttleInventoryQty,
     shuttleInventoryAvgPrice,
     shuttleInventoryValue,
+    shuttleInventoryLots,
+    operatingBreakdown,
     drinkingEventBalance,
     expectedTreasurerBankCash,
     totalClubReceivables,
@@ -3548,6 +3714,7 @@ export function planSaveMonthlyFundTransactions(
             : Math.abs(tx.amount)
           : Math.abs(tx.amount);
       const qtyDelta = Math.round(Number(tx.shuttle_qty_delta) || 0);
+      const unitPrice = Math.max(0, Math.round(Number(tx.shuttle_unit_price) || 0));
       return {
         entry_id: tx.id,
         date: tx.date,
@@ -3559,6 +3726,7 @@ export function planSaveMonthlyFundTransactions(
         transfer_group_id: tx.transfer_group_id || '',
         ref_month: tx.ref_month || '',
         ...(qtyDelta !== 0 ? { shuttle_qty_delta: qtyDelta } : {}),
+        ...(unitPrice > 0 ? { shuttle_unit_price: unitPrice } : {}),
         ...(tx.member_id ? { member_id: tx.member_id } : {}),
         note: tx.note || '',
         created_by: existingCreatedByById.get(tx.id) || editorEmail,
@@ -4401,5 +4569,353 @@ export function planManageEditors(
     },
     deletes: {},
     result: nextList,
+  };
+}
+
+function getMonthBounds(monthStr: string): { start: string; end: string } | null {
+  if (!/^\d{4}-\d{2}$/.test(monthStr)) return null;
+  const [y, m] = monthStr.split('-').map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  return {
+    start: `${monthStr}-01`,
+    end: `${monthStr}-${String(lastDay).padStart(2, '0')}`,
+  };
+}
+
+export interface ResetTargetIdsResult {
+  sessions: string[];
+  attendance: string[];
+  session_items: string[];
+  monthly_bills: string[];
+  monthly_dues: string[];
+  settlements: string[];
+  fund_ledger: string[];
+  schedule: string[];
+  counts: Record<string, number>;
+}
+
+/**
+ * Tính danh sách ID cần xóa cho Reset dữ liệu kế toán (BY_PERIOD hoặc FULL_GOLIVE).
+ * Luôn giữ nguyên members, members_private, member_links, editors, allowed_emails, club_security, settings, _meta.
+ */
+export function computeResetTargetIds(
+  dataset: ClubDataset,
+  payload: Pick<ResetAccountingPayload, 'mode' | 'startDate' | 'endDate' | 'includeSchedule'>
+): ResetTargetIdsResult {
+  const includeSchedule = Boolean(payload.includeSchedule);
+
+  if (payload.mode === 'FULL_GOLIVE') {
+    const sessions = (dataset.sessions || []).map((s) => s.session_id).filter(Boolean);
+    const attendance = (dataset.attendance || []).map((a) => a.attendance_id).filter(Boolean);
+    const session_items = (dataset.session_items || []).map((si) => si.item_id).filter(Boolean);
+    const monthly_bills = (dataset.monthly_bills || []).map((b) => b.month).filter(Boolean);
+    const monthly_dues = (dataset.monthly_dues || []).map((d) => d.due_id).filter(Boolean);
+    const settlements = (dataset.settlements || []).map((st) => st.settlement_id).filter(Boolean);
+    const fund_ledger = (dataset.fund_ledger || []).map((e) => e.entry_id).filter(Boolean);
+    const schedule = includeSchedule
+      ? (dataset.schedule || []).map((sc) => sc.plan_id).filter(Boolean)
+      : [];
+
+    return {
+      sessions,
+      attendance,
+      session_items,
+      monthly_bills,
+      monthly_dues,
+      settlements,
+      fund_ledger,
+      schedule,
+      counts: {
+        sessions: sessions.length,
+        attendance: attendance.length,
+        session_items: session_items.length,
+        monthly_bills: monthly_bills.length,
+        monthly_dues: monthly_dues.length,
+        settlements: settlements.length,
+        fund_ledger: fund_ledger.length,
+        schedule: schedule.length,
+      },
+    };
+  }
+
+  const startDate = String(payload.startDate || '').trim();
+  const endDate = String(payload.endDate || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+    throw new Error('Khoảng ngày reset không hợp lệ (cần YYYY-MM-DD).');
+  }
+  if (startDate > endDate) {
+    throw new Error('Ngày bắt đầu không được lớn hơn ngày kết thúc.');
+  }
+
+  const sessions = (dataset.sessions || [])
+    .filter((s) => s.date >= startDate && s.date <= endDate)
+    .map((s) => s.session_id)
+    .filter(Boolean);
+  const sessionIdSet = new Set(sessions);
+
+  const attendance = (dataset.attendance || [])
+    .filter((a) => sessionIdSet.has(a.session_id))
+    .map((a) => a.attendance_id)
+    .filter(Boolean);
+
+  const session_items = (dataset.session_items || [])
+    .filter((si) => sessionIdSet.has(si.session_id))
+    .map((si) => si.item_id)
+    .filter(Boolean);
+
+  const isMonthFullyContained = (monthStr: string): boolean => {
+    const bounds = getMonthBounds(monthStr);
+    if (!bounds) return false;
+    return bounds.start >= startDate && bounds.end <= endDate;
+  };
+
+  const monthly_bills = (dataset.monthly_bills || [])
+    .filter((b) => isMonthFullyContained(b.month))
+    .map((b) => b.month)
+    .filter(Boolean);
+
+  const monthly_dues = (dataset.monthly_dues || [])
+    .filter((d) => isMonthFullyContained(d.month))
+    .map((d) => d.due_id)
+    .filter(Boolean);
+
+  const settlements = (dataset.settlements || [])
+    .filter((st) => {
+      const d = String(st.settled_at || '').slice(0, 10);
+      return d >= startDate && d <= endDate;
+    })
+    .map((st) => st.settlement_id)
+    .filter(Boolean);
+
+  const fund_ledger = (dataset.fund_ledger || [])
+    .filter((e) => {
+      const d = String(e.date || (e.month ? `${e.month}-01` : '')).trim();
+      return d >= startDate && d <= endDate;
+    })
+    .map((e) => e.entry_id)
+    .filter(Boolean);
+
+  const schedule = includeSchedule
+    ? (dataset.schedule || [])
+        .filter((sc) => sc.date >= startDate && sc.date <= endDate)
+        .map((sc) => sc.plan_id)
+        .filter(Boolean)
+    : [];
+
+  return {
+    sessions,
+    attendance,
+    session_items,
+    monthly_bills,
+    monthly_dues,
+    settlements,
+    fund_ledger,
+    schedule,
+    counts: {
+      sessions: sessions.length,
+      attendance: attendance.length,
+      session_items: session_items.length,
+      monthly_bills: monthly_bills.length,
+      monthly_dues: monthly_dues.length,
+      settlements: settlements.length,
+      fund_ledger: fund_ledger.length,
+      schedule: schedule.length,
+    },
+  };
+}
+
+/**
+ * Lập MutationPlan thuần để Reset dữ liệu kế toán (BY_PERIOD hoặc FULL_GOLIVE).
+ * Chỉ ADMIN mới có quyền thực thi.
+ */
+export function planResetAccounting(
+  dataset: ClubDataset,
+  payload: ResetAccountingPayload,
+  actorEmail: string,
+  actorRole: EditorRole
+): BatchMutationPlan<ResetAccountingResult> {
+  if (actorRole !== 'ADMIN') {
+    throw new Error('FORBIDDEN: Chỉ ADMIN mới được Reset dữ liệu kế toán.');
+  }
+
+  const targets = computeResetTargetIds(dataset, payload);
+  const deletes: BatchMutationPlan<ResetAccountingResult>['deletes'] = {
+    sessions: targets.sessions,
+    attendance: targets.attendance,
+    session_items: targets.session_items,
+    monthly_bills: targets.monthly_bills,
+    monthly_dues: targets.monthly_dues,
+    settlements: targets.settlements,
+    fund_ledger: targets.fund_ledger,
+  };
+  if (payload.includeSchedule && targets.schedule.length > 0) {
+    deletes.schedule = targets.schedule;
+  }
+
+  if (payload.mode !== 'FULL_GOLIVE') {
+    return {
+      upserts: {},
+      deletes,
+      result: {
+        deletedCounts: targets.counts,
+        createdOpeningEntries: 0,
+      },
+    };
+  }
+
+  const openingDate = String(payload.openingDate || '2027-01-01').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(openingDate)) {
+    throw new Error('Ngày mở sổ đầu kỳ không hợp lệ (cần YYYY-MM-DD).');
+  }
+  const openingMonth = openingDate.slice(0, 7);
+  const ymSlug = openingMonth.replace('-', '');
+  const nowIso = nowIsoVN();
+  const shuttlesPerTube = Math.max(1, Math.round(Number(dataset.settings.shuttles_per_tube || 12)));
+  const defaultTubePrice =
+    Number(dataset.settings.shuttle_price) > 0
+      ? Math.round(Number(dataset.settings.shuttle_price) * shuttlesPerTube)
+      : 310000;
+
+  const upserts: BatchMutationPlan<ResetAccountingResult>['upserts'] = {};
+  let createdOpeningEntries = 0;
+
+  const openingOperatingCash = Math.round(Number(payload.openingOperatingCash || 0));
+  if (openingOperatingCash !== 0) {
+    const openingBill: MonthlyBill = {
+      month: openingMonth,
+      estimate: 0,
+      carry_in: openingOperatingCash,
+      to_collect: 0,
+      member_count: 0,
+      per_member: 0,
+      billed_total: 0,
+      actual_cost: 0,
+      actual_cost_override: null,
+      guest_income: 0,
+      carry_out: openingOperatingCash,
+      status: 'OPEN',
+      created_by: actorEmail,
+      closed_at: '',
+      updated_at: nowIso,
+      court_fee: 0,
+      shuttle_tube_qty: 0,
+      shuttle_tube_price: defaultTubePrice,
+      shuttle_tube_amount: 0,
+      prev_overtime_fee: 0,
+      bill_detail: JSON.stringify({ carryInOverride: true, note: 'Số dư đầu kỳ Go-Live' }),
+      shuttle_contributions: '[]',
+      carry_over_credits: '[]',
+    };
+    upserts.monthly_bills = [
+      { id: openingMonth, data: openingBill as unknown as Record<string, unknown> },
+    ];
+    createdOpeningEntries += 1;
+  }
+
+  const fundUpserts: Array<{ id: string; data: Record<string, unknown> }> = [];
+
+  const openingReserveBalance = Math.round(Number(payload.openingReserveBalance || 0));
+  if (openingReserveBalance !== 0) {
+    const reserveEntry: FundLedgerEntry = {
+      entry_id: `FLG_OPENING_RESERVE_${ymSlug}`,
+      date: openingDate,
+      month: openingMonth,
+      fund_id: 'RESERVE_FUND',
+      entry_type: 'ADJUSTMENT',
+      category: 'OTHER',
+      amount: openingReserveBalance,
+      transfer_group_id: '',
+      ref_month: openingMonth,
+      note: 'Số dư Quỹ Dự phòng đầu kỳ Go-Live',
+      created_by: actorEmail,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    fundUpserts.push({
+      id: reserveEntry.entry_id,
+      data: reserveEntry as unknown as Record<string, unknown>,
+    });
+    createdOpeningEntries += 1;
+  }
+
+  const openingDrinkingBalance = Math.round(Number(payload.openingDrinkingBalance || 0));
+  if (openingDrinkingBalance !== 0) {
+    const drinkingEntry: FundLedgerEntry = {
+      entry_id: `FLG_OPENING_DRINKING_${ymSlug}`,
+      date: openingDate,
+      month: openingMonth,
+      fund_id: 'DRINKING_EVENT_FUND',
+      entry_type: 'ADJUSTMENT',
+      category: 'OTHER',
+      amount: openingDrinkingBalance,
+      transfer_group_id: '',
+      ref_month: openingMonth,
+      note: 'Số dư Quỹ Liên hoan đầu kỳ Go-Live',
+      created_by: actorEmail,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    fundUpserts.push({
+      id: drinkingEntry.entry_id,
+      data: drinkingEntry as unknown as Record<string, unknown>,
+    });
+    createdOpeningEntries += 1;
+  }
+
+  const totalOpeningPieces = Math.max(
+    0,
+    Math.round(
+      Number(payload.openingShuttleTubes || 0) * shuttlesPerTube +
+        Number(payload.openingShuttlePieces || 0)
+    )
+  );
+  if (totalOpeningPieces > 0) {
+    const tubePrice = Math.max(
+      0,
+      Math.round(Number(payload.openingShuttleTubePrice || defaultTubePrice))
+    );
+    const unitPrice = shuttlesPerTube > 0 ? Math.round(tubePrice / shuttlesPerTube) : 0;
+    const deductCash = Boolean(payload.openingShuttleDeductCash);
+    const cashCost = deductCash
+      ? Math.round((totalOpeningPieces / shuttlesPerTube) * tubePrice)
+      : 0;
+    const shuttleEntry: FundLedgerEntry = {
+      entry_id: `FLG_OPENING_SHUTTLE_${ymSlug}`,
+      date: openingDate,
+      month: openingMonth,
+      fund_id: 'SHUTTLE_INVENTORY',
+      entry_type: deductCash ? 'EXPENSE' : 'ADJUSTMENT',
+      category: 'SHUTTLE_PURCHASE',
+      amount: cashCost,
+      transfer_group_id: '',
+      ref_month: openingMonth,
+      shuttle_qty_delta: totalOpeningPieces,
+      shuttle_unit_price: unitPrice,
+      note: deductCash
+        ? `Tồn kho cầu đầu kỳ Go-Live (${totalOpeningPieces} cái · trừ quỹ tiền mặt)`
+        : `Tồn kho cầu đầu kỳ Go-Live (${totalOpeningPieces} cái · không trừ tiền mặt)`,
+      created_by: actorEmail,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    fundUpserts.push({
+      id: shuttleEntry.entry_id,
+      data: shuttleEntry as unknown as Record<string, unknown>,
+    });
+    createdOpeningEntries += 1;
+  }
+
+  if (fundUpserts.length > 0) {
+    upserts.fund_ledger = fundUpserts;
+  }
+
+  return {
+    upserts,
+    deletes,
+    result: {
+      deletedCounts: targets.counts,
+      createdOpeningEntries,
+      openingMonth,
+    },
   };
 }

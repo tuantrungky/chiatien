@@ -324,6 +324,7 @@ export default function App() {
                     settings={bootstrap.settings}
                     closedMonths={bootstrap.closedMonths || []}
                     shuttleInventoryQty={monthlyBill?.fundSummary?.shuttleInventoryQty}
+                    shuttleInventoryLots={monthlyBill?.fundSummary?.shuttleInventoryLots}
                     editingSession={editingSession}
                     prefillPlan={prefillPlan}
                     initialType={createInitialType}

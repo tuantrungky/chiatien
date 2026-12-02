@@ -198,4 +198,33 @@ describe('excelExportData & excelExport (Xuất Excel đa kỳ + công thức th
     expect(wsMonthly.getCell('B6').value).not.toBe('Chung');
     expect(wsMonthly.getCell('B6').value).not.toBe('Quyên');
   });
+
+  it('prepareClubExportModel dùng carry_in của T12 làm Đầu kỳ OPERATING_FUND thay vì cashBalance T11', () => {
+    const ds = createExportTestDataset();
+    ds.monthly_bills = [
+      ...(ds.monthly_bills || []).filter((b) => b.month !== '2026-12'),
+      {
+        month: '2026-12',
+        estimate: 0,
+        carry_in: 329500,
+        to_collect: 0,
+        member_count: 2,
+        per_member: 0,
+        billed_total: 0,
+        actual_cost: 0,
+        actual_cost_override: null,
+        guest_income: 0,
+        carry_out: 329500,
+        status: 'OPEN',
+        created_by: 'admin.demo@example.com',
+        closed_at: '',
+        bill_detail: JSON.stringify({ carryInOverride: true }),
+      },
+    ];
+    const range = resolveExcelDateRange({ mode: 'MONTH', month: '2026-12' });
+    const model = prepareClubExportModel(ds, range, { isEditor: true });
+    const opRow = model.fundRows.find((r) => r.fundId === 'OPERATING_FUND');
+    expect(opRow).toBeDefined();
+    expect(opRow?.opening).toBe(329500);
+  });
 });

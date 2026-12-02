@@ -671,6 +671,7 @@ export function MonthlyBadmintonPage({
                   setFundTxOpen(true);
                 }}
                 onOpenRestock={() => setRestockOpen(true)}
+                onGoToDebts={() => navigate('/debts?tab=reconcile')}
                 onOpenDrinkingVariance={() => {
                   setFundTxInitialDraft({
                     id: `FND_${Date.now()}`,
@@ -688,8 +689,8 @@ export function MonthlyBadmintonPage({
                 }}
               />
 
-              {showReserveHistory && reserveLedgerEntries.length > 0 && (
-                <div className="bg-white rounded-2xl border border-violet-200 p-3.5 space-y-1.5 shadow-xs">
+              {showReserveHistory && (
+                <div className="bg-white rounded-2xl border border-violet-200 p-3.5 space-y-2 shadow-xs">
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-[11px] font-bold text-slate-700">
                       Biến động Quỹ Dự phòng CLB gần đây ({reserveLedgerEntries.length})
@@ -702,45 +703,74 @@ export function MonthlyBadmintonPage({
                       Thu gọn
                     </button>
                   </div>
-                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
-                    {reserveLedgerEntries.map((entry) => {
-                      const isPositive =
-                        entry.entry_type === 'INCOME' ||
-                        entry.entry_type === 'TRANSFER_IN' ||
-                        (entry.entry_type === 'ADJUSTMENT' && entry.amount >= 0);
-                      return (
-                        <div
-                          key={entry.entry_id}
-                          className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs"
+                  {reserveLedgerEntries.length === 0 ? (
+                    <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                      <span>
+                        Chưa có giao dịch Quỹ Dự phòng CLB nào (kết chuyển chốt tháng, bổ sung quỹ hoặc chi quà tặng).
+                      </span>
+                      {isEditor && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFundTxInitialDraft({
+                              id: `FND_${Date.now()}`,
+                              date: todayStr.startsWith(activeMonth) ? todayStr : `${activeMonth}-01`,
+                              type: 'INCOME',
+                              entry_type: 'INCOME',
+                              fund_id: 'RESERVE_FUND',
+                              category: 'RESERVE_TOPUP',
+                              amount: 0,
+                              note: '',
+                            });
+                            setFundTxOpen(true);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-bold cursor-pointer"
                         >
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-semibold text-slate-900 truncate">
-                                {entry.note || 'Bút toán Quỹ Dự phòng'}
-                              </span>
-                              {(entry.entry_type === 'TRANSFER_IN' ||
-                                entry.entry_type === 'TRANSFER_OUT') && (
-                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-100 text-violet-800">
-                                  Kết chuyển
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[10px] text-slate-500">
-                              {formatShortDateVN(entry.date)} • Tháng {entry.month.slice(5, 7)}/{entry.month.slice(0, 4)}
-                            </p>
-                          </div>
-                          <span
-                            className={`font-extrabold shrink-0 ${
-                              isPositive ? 'text-emerald-700' : 'text-rose-700'
-                            }`}
+                          + Ghi giao dịch Dự phòng
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                      {reserveLedgerEntries.map((entry) => {
+                        const isPositive =
+                          entry.entry_type === 'INCOME' ||
+                          entry.entry_type === 'TRANSFER_IN' ||
+                          (entry.entry_type === 'ADJUSTMENT' && entry.amount >= 0);
+                        return (
+                          <div
+                            key={entry.entry_id}
+                            className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs"
                           >
-                            {isPositive ? '+' : '-'}
-                            {formatVND(Math.abs(entry.amount))}
-                          </span>
-                        </div>
-                      );
-                    })}
-                  </div>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-semibold text-slate-900 truncate">
+                                  {entry.note || 'Bút toán Quỹ Dự phòng'}
+                                </span>
+                                {(entry.entry_type === 'TRANSFER_IN' ||
+                                  entry.entry_type === 'TRANSFER_OUT') && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-100 text-violet-800">
+                                    Kết chuyển
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[10px] text-slate-500">
+                                {formatShortDateVN(entry.date)} • Tháng {entry.month.slice(5, 7)}/{entry.month.slice(0, 4)}
+                              </p>
+                            </div>
+                            <span
+                              className={`font-extrabold shrink-0 ${
+                                isPositive ? 'text-emerald-700' : 'text-rose-700'
+                              }`}
+                            >
+                              {isPositive ? '+' : '-'}
+                              {formatVND(Math.abs(entry.amount))}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </section>
@@ -1392,6 +1422,7 @@ export function MonthlyBadmintonPage({
         <ShuttleRestockModal
           activeMonth={activeMonth}
           currentStockQty={fundSummary?.shuttleInventoryQty ?? 0}
+          shuttleLots={fundSummary?.shuttleInventoryLots}
           settings={settings}
           members={members}
           existingTransactions={fundTransactions}

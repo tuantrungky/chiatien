@@ -8,6 +8,7 @@ import {
   Check,
   Copy,
   Database,
+  DatabaseZap,
   Edit3,
   Eye,
   EyeOff,
@@ -57,6 +58,7 @@ import {
 } from '../services/sync/manualSync';
 import type { AllowedEmailRecord, Editor, EditorRole, Member, SettingsMap } from '../types';
 import { VIETQR_BANKS } from '../utils/banks';
+import { ResetAccountingModal } from '../components/settings/ResetAccountingModal';
 
 interface SettingsPageProps {
   members: Member[];
@@ -98,6 +100,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
   const [syncMeta, setSyncMeta] = useState<SyncMetaState | null>(null);
   const [sheetExportedAt, setSheetExportedAt] = useState<string>('');
   const [comparisons, setComparisons] = useState<TableCountComparison[]>([]);
+  const [showResetModal, setShowResetModal] = useState(false);
   const [privateByMemberId, setPrivateByMemberId] = useState<
     Record<string, { phone: string; email: string }>
   >({});
@@ -1969,7 +1972,44 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
               </div>
             )}
           </div>
+
+          {/* ADMIN Danger Zone: Reset dữ liệu kế toán & Go-Live đầu kỳ */}
+          <div className="rounded-2xl border-2 border-rose-200 bg-rose-50/50 p-5 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-1">
+                <h3 className="flex items-center gap-2 text-base font-bold text-rose-900">
+                  <DatabaseZap className="h-5 w-5 text-rose-600" />
+                  Vùng nguy hiểm (ADMIN): Reset dữ liệu kế toán & Chốt sổ Go-Live
+                </h3>
+                <p className="text-xs text-rose-800/90 max-w-2xl">
+                  Dùng để xóa dữ liệu chạy thử (demo) hoặc dữ liệu sai lệch theo Ngày / Tháng / Quý /
+                  Năm, hoặc xóa sạch toàn bộ sổ sách cũ để <strong>Go-Live đầu kỳ 01/2027</strong>{' '}
+                  với số dư tiền mặt & tồn Kho cầu sạch. Thành viên, SĐT/TK, Cặp đôi, Editor và Cài
+                  đặt CLB được giữ nguyên 100%.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowResetModal(true)}
+                className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-rose-700 transition-colors"
+              >
+                <DatabaseZap className="h-4 w-4" />
+                Mở công cụ Reset & Go-Live
+              </button>
+            </div>
+          </div>
         </div>
+      )}
+
+      {isAdmin && (
+        <ResetAccountingModal
+          isOpen={showResetModal}
+          onClose={() => setShowResetModal(false)}
+          settings={settings}
+          onCompleted={async () => {
+            await onRefreshAll();
+          }}
+        />
       )}
     </div>
   );

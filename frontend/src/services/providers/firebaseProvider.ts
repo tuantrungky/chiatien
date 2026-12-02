@@ -43,6 +43,8 @@ import type {
   MonthlyDue,
   ParseBillAIResponse,
   PeriodType,
+  ResetAccountingPayload,
+  ResetAccountingResult,
   SaveMonthlyContributionsPayload,
   SaveMonthlyFundTransactionsPayload,
   ScheduleData,
@@ -83,6 +85,7 @@ import {
   planIssueMonthlyBill,
   planManageEditors,
   planMarkDuePaid,
+  planResetAccounting,
   planSaveMonthlyContributions,
   planSaveMonthlyFundTransactions,
   planTransferBetweenFunds,
@@ -1982,6 +1985,8 @@ export async function fetchFullExportDataset(): Promise<ClubDataset> {
       membersSnap,
       sessionsSnap,
       attendanceSnap,
+      sessionItemsSnap,
+      scheduleSnap,
       billsSnap,
       duesSnap,
       settlementsSnap,
@@ -1991,6 +1996,8 @@ export async function fetchFullExportDataset(): Promise<ClubDataset> {
       getDocs(collection(db, 'members')),
       getDocs(collection(db, 'sessions')),
       getDocs(collection(db, 'attendance')),
+      getDocs(collection(db, 'session_items')).catch(() => null),
+      getDocs(collection(db, 'schedule')).catch(() => null),
       getDocs(collection(db, 'monthly_bills')),
       getDocs(collection(db, 'monthly_dues')),
       getDocs(collection(db, 'settlements')),
@@ -2002,15 +2009,75 @@ export async function fetchFullExportDataset(): Promise<ClubDataset> {
       members: snapToDocs<Member>(membersSnap),
       sessions: snapToDocs<Session>(sessionsSnap),
       attendance: snapToDocs<Attendance>(attendanceSnap),
+      session_items: sessionItemsSnap ? snapToDocs<SessionItem>(sessionItemsSnap) : [],
+      schedule: scheduleSnap ? snapToDocs<ScheduleDay>(scheduleSnap) : [],
       monthly_bills: snapToDocs<MonthlyBill>(billsSnap),
       monthly_dues: snapToDocs<MonthlyDue>(duesSnap),
       settlements: snapToDocs<Settlement>(settlementsSnap),
       fund_ledger: fundLedgerSnap ? snapToDocs<FundLedgerEntry>(fundLedgerSnap) : [],
-      schedule: [],
-      session_items: [],
       editors: [],
     };
   } catch (err) {
+    mapFirebaseError(err);
+  }
+}
+
+export async function resetAccountingDataOnFirestore(
+  idToken: string,
+  payload: ResetAccountingPayload
+): Promise<ResetAccountingResult> {
+  try {
+    const actor = await assertEditorActor(idToken);
+    if (actor.role !== 'ADMIN') {
+      throw new ApiClientError('FORBIDDEN', 'Chỉ ADMIN mới được Reset dữ liệu kế toán.', 403);
+    }
+
+    return trackWrite('resetAccountingData', async () => {
+      const db = getFirebaseDb();
+      const [
+        settings,
+        sessionsSnap,
+        attendanceSnap,
+        sessionItemsSnap,
+        billsSnap,
+        duesSnap,
+        settlementsSnap,
+        fundLedgerSnap,
+        scheduleSnap,
+      ] = await Promise.all([
+        fetchSettingsDoc(),
+        getDocs(collection(db, 'sessions')),
+        getDocs(collection(db, 'attendance')),
+        getDocs(collection(db, 'session_items')).catch(() => null),
+        getDocs(collection(db, 'monthly_bills')),
+        getDocs(collection(db, 'monthly_dues')),
+        getDocs(collection(db, 'settlements')),
+        getDocs(collection(db, 'fund_ledger')).catch(() => null),
+        payload.includeSchedule
+          ? getDocs(collection(db, 'schedule')).catch(() => null)
+          : Promise.resolve(null),
+      ]);
+
+      const dataset: ClubDataset = {
+        settings,
+        members: [],
+        sessions: snapToDocs<Session>(sessionsSnap),
+        attendance: snapToDocs<Attendance>(attendanceSnap),
+        session_items: sessionItemsSnap ? snapToDocs<SessionItem>(sessionItemsSnap) : [],
+        schedule: scheduleSnap ? snapToDocs<ScheduleDay>(scheduleSnap) : [],
+        monthly_bills: snapToDocs<MonthlyBill>(billsSnap),
+        monthly_dues: snapToDocs<MonthlyDue>(duesSnap),
+        settlements: snapToDocs<Settlement>(settlementsSnap),
+        fund_ledger: fundLedgerSnap ? snapToDocs<FundLedgerEntry>(fundLedgerSnap) : [],
+        editors: [],
+      };
+
+      const plan = planResetAccounting(dataset, payload, actor.email, actor.role);
+      await commitMutationPlan(plan, actor.email);
+      return plan.result;
+    });
+  } catch (err) {
+    if (err instanceof ApiClientError) throw err;
     mapFirebaseError(err);
   }
 }
