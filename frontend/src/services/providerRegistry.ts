@@ -14,13 +14,21 @@ function normalizeMode(raw: unknown): DbProviderMode | null {
 export interface ProviderCapabilities {
   firebaseReady: boolean;
   gasReady: boolean;
+  mockAllowed: boolean;
   envDefault: DbProviderMode;
   override: DbProviderMode | null;
   active: DbProviderMode;
 }
 
+export function isMockModeAllowed(): boolean {
+  const useMock = String(import.meta.env?.VITE_USE_MOCK || '').trim().toLowerCase() === 'true';
+  if (useMock) return true;
+  if (import.meta.env?.DEV || import.meta.env?.MODE === 'test') return true;
+  return !isFirebaseConfigured() && !isGasConfigured();
+}
+
 export function isProviderAvailable(mode: DbProviderMode): boolean {
-  if (mode === 'mock') return true;
+  if (mode === 'mock') return isMockModeAllowed();
   if (mode === 'firebase') return isFirebaseConfigured();
   if (mode === 'gas') return isGasConfigured();
   return false;
@@ -88,6 +96,7 @@ export function getProviderCapabilities(): ProviderCapabilities {
   return {
     firebaseReady: isFirebaseConfigured(),
     gasReady: isGasConfigured(),
+    mockAllowed: isMockModeAllowed(),
     envDefault: getEnvDefaultProviderMode(),
     override: getLocalProviderOverride(),
     active: getActiveProviderMode(),

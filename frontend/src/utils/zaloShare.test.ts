@@ -49,8 +49,8 @@ describe('zaloShare', () => {
         phone: '',
         bank_bin: '970436',
         bank_name: 'Vietcombank',
-        account_no: '2703999999',
-        account_name: 'LAI THANH THAO',
+        account_no: '000011110001',
+        account_name: 'THAO DEMO',
         is_active: true,
         created_at: '',
         updated_at: '',
@@ -62,7 +62,7 @@ describe('zaloShare', () => {
     expect(msg).toContain('2 ống cầu 500.000');
     expect(msg).toContain('Tuấn: 250.000');
     expect(msg).toContain('đã trừ 500.000');
-    expect(msg).toContain('2703999999');
+    expect(msg).toContain('000011110001');
   });
 
   it('Tạo tin nhắn tổng hợp công nợ kèm tag quá hạn', () => {

@@ -481,11 +481,25 @@ async function verifyActorEditorRole(idToken: string): Promise<{
   let linkedMemberName = '';
 
   if (isClubMember) {
-    const privSnap = await getDocs(
-      query(collection(db, 'members_private'), where('email', '==', actor.email))
-    ).catch(() => null);
+    const [linkSnap, privSnap] = await Promise.all([
+      getDoc(doc(db, 'member_links', actor.email)).catch(() => null),
+      getDocs(query(collection(db, 'members_private'), where('email', '==', actor.email))).catch(
+        () => null
+      ),
+    ]);
+
+    const linkedDocId = linkSnap?.exists()
+      ? String((linkSnap.data() as { member_id?: string }).member_id || '').trim()
+      : '';
     const privDoc = privSnap?.docs[0]?.data() as MemberPrivateRecord | undefined;
-    if (privDoc?.member_id) {
+
+    if (linkedDocId) {
+      linkedMemberId = linkedDocId;
+      const mSnap = await getDoc(doc(db, 'members', linkedMemberId)).catch(() => null);
+      if (mSnap?.exists()) {
+        linkedMemberName = String((mSnap.data() as Member).name || '').trim();
+      }
+    } else if (privDoc?.member_id) {
       linkedMemberId = privDoc.member_id;
       const mSnap = await getDoc(doc(db, 'members', linkedMemberId)).catch(() => null);
       if (mSnap?.exists()) {
@@ -1060,50 +1074,16 @@ export const firebaseProvider: DataProvider = {
           throw new ApiClientError('BAD_REQUEST', 'Thiếu memberId cần liên kết.', 400);
         }
         const db = getFirebaseDb();
-        const [targetSnap, myPrivSnap] = await Promise.all([
-          getDoc(doc(db, 'members', cleanId)),
-          getDocs(query(collection(db, 'members_private'), where('email', '==', actor.email))),
-        ]);
+        const targetSnap = await getDoc(doc(db, 'members', cleanId));
         if (!targetSnap.exists()) {
           throw new ApiClientError('NOT_FOUND', `Không tìm thấy thành viên ${cleanId}`, 404);
         }
 
-        const now = nowIsoVN();
-        const batch = writeBatch(db);
-        for (const oldDoc of myPrivSnap.docs) {
-          if (oldDoc.id !== cleanId) {
-            batch.update(doc(db, 'members_private', oldDoc.id), {
-              email: '',
-              updated_at: now,
-            });
-          }
-        }
-        batch.set(
-          doc(db, 'members_private', cleanId),
-          {
-            member_id: cleanId,
-            email: actor.email,
-            updated_at: now,
-          },
-          { merge: true }
-        );
-        try {
-          await batch.commit();
-        } catch (commitErr) {
-          const code =
-            typeof commitErr === 'object' && commitErr && 'code' in commitErr
-              ? String((commitErr as { code: unknown }).code)
-              : '';
-          const msg = commitErr instanceof Error ? commitErr.message : '';
-          if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
-            throw new ApiClientError(
-              'BAD_REQUEST',
-              'Thành viên này đã được liên kết với tài khoản Google khác (hoặc email chưa xác minh).',
-              400
-            );
-          }
-          throw commitErr;
-        }
+        await setDoc(doc(db, 'member_links', actor.email), {
+          email: actor.email,
+          member_id: cleanId,
+          updated_at: nowIsoVN(),
+        });
         return { linkedMemberId: cleanId, email: actor.email };
       } catch (err) {
         mapFirebaseError(err);
@@ -1972,10 +1952,10 @@ export async function saveClubInviteConfig(
     try {
       const actor = await assertEditorActor(idToken);
       const trimmedCode = String(payload.code || '').trim();
-      if (payload.enabled && trimmedCode.length < 4) {
+      if (payload.enabled && trimmedCode.length < 8) {
         throw new ApiClientError(
           'BAD_REQUEST',
-          'Mã mời CLB phải có ít nhất 4 ký tự khi đang bật.',
+          'Mã mời CLB phải có ít nhất 8 ký tự khi đang bật để tránh bị dò mã.',
           400
         );
       }

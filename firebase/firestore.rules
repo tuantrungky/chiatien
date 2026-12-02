@@ -48,6 +48,8 @@ service cloud.firestore {
         && userEmail() == email
         && exists(/databases/$(database)/documents/club_security/invite)
         && get(/databases/$(database)/documents/club_security/invite).data.enabled == true
+        && get(/databases/$(database)/documents/club_security/invite).data.code is string
+        && get(/databases/$(database)/documents/club_security/invite).data.code.size() >= 8
         && request.resource.data.keys().hasOnly([
           'email', 'name', 'invite_code', 'joined_via', 'added_at', 'is_active'
         ])
@@ -78,25 +80,25 @@ service cloud.firestore {
       allow write: if isEditor();
     }
 
-    // Vùng riêng tư: chỉ Editor đọc/ghi toàn bộ; Thành viên trong CLB chỉ đọc/tự link email của mình
+    // Vùng riêng tư: chỉ Editor đọc/ghi toàn bộ; Thành viên chỉ đọc dòng liên kết sẵn với email mình (không cho tự ghi để tránh lộ SĐT người khác)
     match /members_private/{memberId} {
       allow read: if isEditor() || (isClubMember() && resource.data.email == userEmail());
-      allow create: if isEditor() || (
+      allow write: if isEditor();
+    }
+
+    // Bảng tự liên kết tên thành viên (chỉ lưu email <-> member_id, tách rời khỏi SĐT ở members_private)
+    match /member_links/{email} {
+      allow get: if isClubMember() && (userEmail() == email || isEditor());
+      allow list: if isEditor();
+      allow create, update: if isEditor() || (
         isClubMember()
-        && request.resource.data.keys().hasOnly(['member_id', 'email', 'updated_at'])
-        && request.resource.data.member_id == memberId
+        && userEmail() == email
+        && request.resource.data.keys().hasOnly(['email', 'member_id', 'updated_at'])
         && request.resource.data.email == userEmail()
+        && request.resource.data.member_id is string
+        && exists(/databases/$(database)/documents/members/$(request.resource.data.member_id))
       );
-      allow update: if isEditor() || (
-        isClubMember()
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['member_id', 'email', 'updated_at'])
-        && request.resource.data.member_id == memberId
-        && (
-          ((!('email' in resource.data) || resource.data.email == '' || resource.data.email == null) && request.resource.data.email == userEmail())
-          || (resource.data.email == userEmail() && (request.resource.data.email == '' || request.resource.data.email == userEmail()))
-        )
-      );
-      allow delete: if isEditor();
+      allow delete: if isEditor() || (isClubMember() && userEmail() == email);
     }
 
     // Bảo vệ danh sách editors: user thường chỉ get được doc của chính email mình

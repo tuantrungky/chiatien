@@ -47,7 +47,7 @@ function makeSession(
     cost_detail: '',
     venue_type: type === 'DRINKING' ? 'RESTAURANT' : '',
     plan_id: '',
-    created_by: 'tuantrungky@gmail.com',
+    created_by: 'admin.demo@example.com',
     created_at: `${date}T20:00:00+07:00`,
     updated_at: `${date}T20:00:00+07:00`,
   };
@@ -225,7 +225,7 @@ describe('debtSimplifier (Tách biệt Cầu lông & Ăn nhậu)', () => {
       is_reconciled: false,
       transfer_content: 'CLN Tuan tra Thao',
       note: '',
-      confirmed_by: 'tuantrungky@gmail.com',
+      confirmed_by: 'admin.demo@example.com',
     };
 
     const result = simplifyDebts({

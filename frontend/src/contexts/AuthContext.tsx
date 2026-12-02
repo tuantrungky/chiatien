@@ -8,6 +8,7 @@ import {
   verifyEditor,
 } from '../services/api';
 import {
+  clearFirebaseLocalCache,
   getFirebaseAuth,
   getFreshFirebaseIdToken,
   isFirebaseConfigured,
@@ -428,6 +429,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(() => {
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(PROFILE_KEY);
+    localStorage.removeItem(MY_MEMBER_KEY);
     try {
       for (const k of Object.keys(localStorage)) {
         if (k.startsWith('cln_swr_v6')) {
@@ -437,11 +439,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       // Ignore storage errors
     }
+    setMyMemberIdState(null);
     setSession(null);
     setDismissedMemberLink(false);
     setReauthRequired(false);
     setAuthError(null);
-    void signOutFirebase().catch(() => {});
+    void signOutFirebase()
+      .catch(() => {})
+      .finally(() => {
+        void clearFirebaseLocalCache();
+      });
     toast.info('Đã đăng xuất tài khoản.');
     try {
       window.google?.accounts?.id?.disableAutoSelect();

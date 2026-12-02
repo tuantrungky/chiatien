@@ -8,10 +8,12 @@ import {
   type User,
 } from 'firebase/auth';
 import {
+  clearIndexedDbPersistence,
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
+  terminate,
   type Firestore,
 } from 'firebase/firestore';
 
@@ -87,6 +89,36 @@ export async function signInWithFirebaseGoogle(): Promise<{ user: User; idToken:
 export async function signOutFirebase(): Promise<void> {
   if (!isFirebaseConfigured()) return;
   await signOut(getFirebaseAuth());
+}
+
+export async function clearFirebaseLocalCache(): Promise<void> {
+  if (!isFirebaseConfigured()) return;
+  const db = cachedDb;
+  cachedDb = null;
+  if (db) {
+    try {
+      await terminate(db);
+    } catch {
+      // Ignore if Firestore instance already terminated
+    }
+    try {
+      await clearIndexedDbPersistence(db);
+    } catch {
+      // Ignore if persistence is disabled or another tab holds lock
+    }
+  }
+  try {
+    if (typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function') {
+      const dbs = await indexedDB.databases();
+      for (const info of dbs) {
+        if (info.name && info.name.startsWith('firestore/')) {
+          indexedDB.deleteDatabase(info.name);
+        }
+      }
+    }
+  } catch {
+    // Ignore browsers without indexedDB.databases()
+  }
 }
 
 export async function getFreshFirebaseIdToken(forceRefresh = false): Promise<string | null> {

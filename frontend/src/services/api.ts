@@ -305,15 +305,15 @@ export async function manageEditors(
 
 let mockAllowedEmailsState: AllowedEmailRecord[] = [
   {
-    email: 'tuantrungky@gmail.com',
+    email: 'admin.demo@example.com',
     name: 'Tuấn (Mock)',
     is_active: true,
     joined_via: 'ADMIN',
-    added_by: 'tuantrungky@gmail.com',
+    added_by: 'admin.demo@example.com',
     added_at: '2026-01-01T00:00:00+07:00',
   },
   {
-    email: 'member.mock@gmail.com',
+    email: 'member.demo@example.com',
     name: 'Thành viên Demo',
     is_active: true,
     joined_via: 'INVITE_CODE',
@@ -325,7 +325,7 @@ let mockInviteConfigState: ClubInviteConfig = {
   code: 'CAULONG2026',
   enabled: true,
   updated_at: '2026-01-01T00:00:00+07:00',
-  updated_by: 'tuantrungky@gmail.com',
+  updated_by: 'admin.demo@example.com',
 };
 
 async function loadFirebaseSecurityModule() {
@@ -351,7 +351,7 @@ export async function redeemClubInviteCode(
       authorized: true,
       isEditor: false,
       isClubMember: true,
-      email: 'member.mock@gmail.com',
+      email: 'member.demo@example.com',
       name: 'Thành viên Demo',
       role: 'MEMBER',
     };
@@ -380,7 +380,7 @@ export async function upsertAllowedEmail(
       name: (payload.name || mockAllowedEmailsState[idx]?.name || email.split('@')[0]).trim(),
       is_active: payload.isActive ?? true,
       joined_via: mockAllowedEmailsState[idx]?.joined_via || 'ADMIN',
-      added_by: 'tuantrungky@gmail.com',
+      added_by: 'admin.demo@example.com',
       added_at: mockAllowedEmailsState[idx]?.added_at || new Date().toISOString(),
     };
     if (idx >= 0) mockAllowedEmailsState[idx] = next;
@@ -435,7 +435,7 @@ export async function saveClubInviteConfig(
       code: payload.code.trim(),
       enabled: payload.enabled,
       updated_at: new Date().toISOString(),
-      updated_by: 'tuantrungky@gmail.com',
+      updated_by: 'admin.demo@example.com',
     };
     return { ...mockInviteConfigState };
   }

@@ -621,8 +621,17 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
   };
 
   const handleGenerateRandomInvite = () => {
-    const suffix = Math.random().toString(36).slice(2, 6).toUpperCase();
-    setInviteCodeInput(`CLB-${suffix}`);
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = new Uint8Array(8);
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < bytes.length; i += 1) {
+        bytes[i] = Math.floor(Math.random() * 256);
+      }
+    }
+    const chars = Array.from(bytes, (b) => alphabet[b % alphabet.length]).join('');
+    setInviteCodeInput(`CLB-${chars.slice(0, 4)}-${chars.slice(4, 8)}`);
     setInviteEnabled(true);
     setShowInviteCode(true);
   };
@@ -1134,7 +1143,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
                     type="text"
                     value={mAccountName}
                     onChange={(e) => setMAccountName(e.target.value.toUpperCase())}
-                    placeholder="LAI THANH THAO"
+                    placeholder="NGUYEN VAN A"
                     className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm uppercase"
                   />
                 </div>
@@ -1607,7 +1616,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
                       type={showInviteCode ? 'text' : 'password'}
                       value={inviteCodeInput}
                       onChange={(e) => setInviteCodeInput(e.target.value)}
-                      placeholder="Nhập mã mời bí mật (ít nhất 4 ký tự)"
+                      placeholder="Nhập mã mời bí mật (ít nhất 8 ký tự)"
                       className="w-full rounded-xl border border-slate-200 pl-3 pr-9 py-2 text-sm font-mono font-bold"
                     />
                     <button
@@ -1650,7 +1659,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
                 </div>
 
                 <p className="text-[11px] text-slate-500">
-                  Gửi mã này vào nhóm Zalo CLB. Nếu muốn ngừng nhận người mới bằng mã, chỉ cần đổi mã hoặc tắt công tắc rồi bấm Lưu.
+                  Gửi mã này vào nhóm Zalo CLB. Nên tắt công tắc sau khi toàn bộ thành viên đã đăng nhập xong; khi có người mới có thể bật lại hoặc thêm trực tiếp ở Cách A.
                   {inviteUpdatedInfo ? ` (${inviteUpdatedInfo})` : ''}
                 </p>
               </form>
@@ -1829,7 +1838,9 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
                 { id: null, label: 'Theo .env', enabled: true },
                 { id: 'firebase' as const, label: 'Firebase', enabled: capabilities.firebaseReady },
                 { id: 'gas' as const, label: 'Google Sheets', enabled: capabilities.gasReady },
-                { id: 'mock' as const, label: 'Mock Demo', enabled: true },
+                ...(capabilities.mockAllowed
+                  ? [{ id: 'mock' as const, label: 'Mock Demo', enabled: true }]
+                  : []),
               ].map((opt) => {
                 const isSelected = capabilities.override === opt.id;
                 return (

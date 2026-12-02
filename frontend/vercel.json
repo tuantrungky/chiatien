@@ -18,6 +18,14 @@
         {
           "key": "Referrer-Policy",
           "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(self), microphone=(), geolocation=()"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self' 'unsafe-inline' https://accounts.google.com https://apis.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://accounts.google.com https://fonts.googleapis.com; img-src 'self' data: blob: https://img.vietqr.io https://lh3.googleusercontent.com https://drive.google.com https://*.googleusercontent.com; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self' https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com wss://*.firebaseio.com https://accounts.google.com https://script.google.com https://script.googleusercontent.com https://img.vietqr.io; frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://*.web.app; object-src 'none'; base-uri 'self'; frame-ancestors 'none';"
         }
       ]
     }

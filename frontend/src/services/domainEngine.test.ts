@@ -65,7 +65,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         attendeeIds: ['MEM_001', 'MEM_002'],
         new_guests: [{ name: 'Khách Mới', paidImmediately: false }],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
 
     expect(plan.result.session.plan_id).toBe('PLN_202611_03');
@@ -96,7 +96,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         attendeeIds: ['MEM_001', 'MEM_002'],
         items: [{ member_id: 'MEM_003', kind: 'ITEM', item_name: 'Mồi', amount: 100000 }],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
 
     expect(plan.result.attendances).toHaveLength(3);
@@ -156,7 +156,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         attendanceIds: ['ATT_D4'],
         method: 'VIETQR',
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
 
     const dsAfterPay = applyMutationPlanToDataset(ds, payPlan);
@@ -194,7 +194,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
           },
         ],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
 
     const dsAfterIssue = applyMutationPlanToDataset(ds, issuePlan);
@@ -210,9 +210,9 @@ describe('domainEngine - SheetService.gs Parity', () => {
 
     // Gạch nợ cho MEM_003 rồi chốt tháng
     const dueChung = billAfter.dues.find((d) => d.member_id === 'MEM_003')!;
-    const markPlan = planMarkDuePaid(dsAfterIssue, { dueId: dueChung.due_id, isPaid: true }, 'tuantrungky@gmail.com');
+    const markPlan = planMarkDuePaid(dsAfterIssue, { dueId: dueChung.due_id, isPaid: true }, 'admin.demo@example.com');
     const dsAfterMark = applyMutationPlanToDataset(dsAfterIssue, markPlan);
-    const closePlan = planCloseMonth(dsAfterMark, { month: '2026-11', actualCostOverride: 1000000 }, 'tuantrungky@gmail.com');
+    const closePlan = planCloseMonth(dsAfterMark, { month: '2026-11', actualCostOverride: 1000000 }, 'admin.demo@example.com');
     expect(closePlan.result.bill.status).toBe('CLOSED');
     expect(closePlan.result.bill.carry_out).toBe(
       closePlan.result.bill.carry_in +
@@ -227,7 +227,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
     const closePos = planCloseMonth(
       ds,
       { month: '2026-11', carryOutOverride: 250000 },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     expect(closePos.result.bill.status).toBe('CLOSED');
     expect(closePos.result.bill.carry_out).toBe(250000);
@@ -238,7 +238,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
     const closeNeg = planCloseMonth(
       dsPos,
       { month: '2026-11', carryOutOverride: -180000 },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     expect(closeNeg.result.bill.carry_out).toBe(-180000);
     const dsNeg = applyMutationPlanToDataset(dsPos, closeNeg);
@@ -272,7 +272,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
       planManageEditors(ds, { operation: 'UPSERT', email: 'new@gmail.com' }, 'editor@gmail.com', 'EDITOR')
     ).toThrow();
     expect(() =>
-      planManageEditors(ds, { operation: 'DELETE', email: 'tuantrungky@gmail.com' }, 'tuantrungky@gmail.com', 'ADMIN')
+      planManageEditors(ds, { operation: 'DELETE', email: 'admin.demo@example.com' }, 'admin.demo@example.com', 'ADMIN')
     ).toThrow();
 
     const all = buildAllData(ds, 'MONTH', '2026-11-26', '2026-11');
@@ -292,13 +292,13 @@ describe('domainEngine - SheetService.gs Parity', () => {
         memberIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004'],
         appliedCredits: [],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     let dsCur = applyMutationPlanToDataset(ds, issue1);
     const due3 = dsCur.monthly_dues.find((d) => d.month === '2026-11' && d.member_id === 'MEM_003')!;
     dsCur = applyMutationPlanToDataset(
       dsCur,
-      planMarkDuePaid(dsCur, { dueId: due3.due_id, isPaid: true }, 'tuantrungky@gmail.com')
+      planMarkDuePaid(dsCur, { dueId: due3.due_id, isPaid: true }, 'admin.demo@example.com')
     );
 
     // Chia lại lần 2: tăng dự toán + đổi MEM_005 thành MAIN, MEM_004 thành GUEST + MEM_006 (GUEST) góp cầu
@@ -314,7 +314,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         ],
         scheduleConfig: { weekdays: [1, 3], startTime: '20:00', endTime: '21:30', courts: 2 },
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     const dsAfter = applyMutationPlanToDataset(dsCur, issue2);
     const reDue3 = dsAfter.monthly_dues.find((d) => d.month === '2026-11' && d.member_id === 'MEM_003')!;
@@ -332,7 +332,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
     const closePlan = planCloseMonth(
       dsAfter,
       { month: '2026-11', actualCostOverride: 1000000 },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     expect(closePlan.result.bill.carry_out).toBe(
       closePlan.result.bill.carry_in +
@@ -364,7 +364,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
           { member_id: 'MEM_002', kind: 'ITEM', item_name: 'Mồi 2', amount: 250000 },
         ],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     const ds1 = applyMutationPlanToDataset(ds, createPlan);
     // Mỗi người 100k -> MEM_001 (-50k), MEM_002 (-150k), MEM_003 (+100k), MEM_004 (+100k)
@@ -382,7 +382,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         attendanceIds: [att3.attendance_id],
         method: 'VIETQR',
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     const ds2 = applyMutationPlanToDataset(ds1, pay3);
     const sumAfterPay3 = ds2.attendance.reduce((s, a) => s + a.net_amount, 0);
@@ -401,7 +401,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         attendanceIds: [att4.attendance_id],
         method: 'VIETQR',
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     const ds3 = applyMutationPlanToDataset(ds2, pay4);
     expect(ds3.attendance.every((a) => a.is_paid)).toBe(true);
@@ -435,7 +435,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         attendeeIds: ['MEM_001', 'MEM_002', 'MEM_003'],
         items: [{ member_id: 'MEM_001', kind: 'BILL', item_name: 'Bill', amount: 300000 }],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     const ds1 = applyMutationPlanToDataset(ds, sPlan);
 
@@ -449,7 +449,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         amount: 100000,
         method: 'VIETQR',
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     const ds2 = applyMutationPlanToDataset(ds1, p1);
     expect(p1.result.settlement.is_reconciled).toBe(false);
@@ -464,7 +464,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         amount: 100000,
         method: 'VIETQR',
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     const ds3 = applyMutationPlanToDataset(ds2, p2);
     expect(p2.result.settlement.is_reconciled).toBe(true);
@@ -518,7 +518,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         courtFee: 2000000,
         memberIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004'],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     const dsIssued = applyMutationPlanToDataset(ds, issue);
     const dashMonth = buildDashboardData(dsIssued, 'MONTH', '2026-11-26');
@@ -558,7 +558,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         courtFee: 2000000,
         memberIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004'],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     const dsIssued = applyMutationPlanToDataset(ds, issue);
     const dashMonth = buildDashboardData(dsIssued, 'MONTH', '2026-11-26');
@@ -581,7 +581,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         courtFee: 2000000,
         memberIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004'],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     expect(issueNov.result.bill.actual_cost).toBe(2000000);
     const ds1 = applyMutationPlanToDataset(ds, issueNov);
@@ -611,7 +611,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         attendanceIds: [firstAtt.attendance_id, paidAlready.attendance_id],
         method: 'VIETQR',
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     expect(p.result.settlement.source_attendance_ids).toBe(firstAtt.attendance_id);
     const ds1 = applyMutationPlanToDataset(ds, p);
@@ -627,7 +627,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
           attendanceIds: [firstAtt.attendance_id],
           method: 'VIETQR',
         },
-        'tuantrungky@gmail.com'
+        'admin.demo@example.com'
       )
     ).toThrow();
 
@@ -641,7 +641,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
     const closeEmpty = planCloseMonth(
       ds,
       { month: '2026-11', actualCostOverride: '' as unknown as null, carryOutOverride: '' as unknown as null },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     expect(closeEmpty.result.bill.actual_cost_override).toBeNull();
   });
@@ -704,7 +704,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
           },
         ],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
 
     const dsAfter = applyMutationPlanToDataset(ds, issuePlan);
@@ -743,7 +743,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         otherAmount: 0,
         shuttleSource: 'CLUB_FUND',
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
 
     const parsedCost = JSON.parse(createPlan.result.session.cost_detail || '{}');
@@ -774,7 +774,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         amount: 300000,
         method: 'CASH',
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     const dsPaid = applyMutationPlanToDataset(dsAfter, payPlan);
     const decBillPaid = buildMonthlyBillData(dsPaid, '2026-12');
@@ -814,7 +814,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
       venue_type: '',
       plan_id: '',
       billing_mode: 'MONTHLY',
-      created_by: 'tuantrungky@gmail.com',
+      created_by: 'admin.demo@example.com',
       created_at: '2026-11-29T21:00:00+07:00',
       updated_at: '2026-11-29T21:00:00+07:00',
     });
@@ -855,7 +855,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
           },
         ],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     let dsState = applyMutationPlanToDataset(ds, txPlan);
 
@@ -870,7 +870,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         carryIn: 0,
         memberIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004'],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     dsState = applyMutationPlanToDataset(dsState, issueNovPlan);
 
@@ -900,7 +900,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
           },
         ],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     dsState = applyMutationPlanToDataset(dsState, contribPlan);
 
@@ -921,8 +921,8 @@ describe('domainEngine - SheetService.gs Parity', () => {
     // Đánh dấu 2 người (1.000.000) đã đóng tiền T11 -> cash_balance tăng lên -950.000
     const due1 = novData.dues.find((d) => d.member_id === 'MEM_001')!;
     const due2 = novData.dues.find((d) => d.member_id === 'MEM_002')!;
-    dsState = applyMutationPlanToDataset(dsState, planMarkDuePaid(dsState, { dueId: due1.due_id }, 'tuantrungky@gmail.com'));
-    dsState = applyMutationPlanToDataset(dsState, planMarkDuePaid(dsState, { dueId: due2.due_id }, 'tuantrungky@gmail.com'));
+    dsState = applyMutationPlanToDataset(dsState, planMarkDuePaid(dsState, { dueId: due1.due_id }, 'admin.demo@example.com'));
+    dsState = applyMutationPlanToDataset(dsState, planMarkDuePaid(dsState, { dueId: due2.due_id }, 'admin.demo@example.com'));
     const novPaidData = buildMonthlyBillData(dsState, '2026-11');
     expect(novPaidData.bill.collected_main_total).toBe(1000000);
     expect(novPaidData.bill.unpaid_main_total).toBe(1000000);
@@ -963,7 +963,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
       guest_income: 0,
       carry_out: 300000,
       status: 'CLOSED',
-      created_by: 'tuantrungky@gmail.com',
+      created_by: 'admin.demo@example.com',
       closed_at: '2026-11-30T23:00:00+07:00',
       bill_detail: JSON.stringify({ memberIds: ['MEM_001', 'MEM_002', 'MEM_003'] }),
     });
@@ -979,7 +979,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         memberIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004'],
         newMemberIds: ['MEM_004'],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     const dsAfter = applyMutationPlanToDataset(ds, issuePlan);
     const decAfter = buildMonthlyBillData(dsAfter, '2026-12');
@@ -1079,7 +1079,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         payerId: 'MEM_002',
         attendeeIds: ['MEM_001', 'MEM_002', 'MEM_003'],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     let dsState = applyMutationPlanToDataset(ds, sessPlan);
 
@@ -1094,7 +1094,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         amount: 100000,
         method: 'VIETQR',
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     dsState = applyMutationPlanToDataset(dsState, p1);
     expect(p1.result.updatedDebts.drinking.simplifiedTransfers.length).toBeGreaterThan(0);
@@ -1110,7 +1110,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         amount: 200000,
         method: 'VIETQR',
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     dsState = applyMutationPlanToDataset(dsState, p2);
     expect(p2.result.updatedDebts.drinking.simplifiedTransfers).toHaveLength(0);
@@ -1134,7 +1134,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         courtFee: 1000000,
         memberIds: ['MEM_001', 'MEM_002'],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     let dsState = applyMutationPlanToDataset(ds, issuePlan);
 
@@ -1170,7 +1170,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
           },
         ],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     dsState = applyMutationPlanToDataset(dsState, txPlan);
 
@@ -1240,7 +1240,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
           },
         ],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     const dsAfter = applyMutationPlanToDataset(ds, savePlan);
     expect(dsAfter.fund_ledger).toHaveLength(1);
@@ -1269,7 +1269,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         courtFee: 1000000,
         memberIds: ['MEM_001', 'MEM_002'],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     let dsState = applyMutationPlanToDataset(ds, issuePlan);
 
@@ -1277,7 +1277,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
     const close1 = planCloseMonth(
       dsState,
       { month: '2026-11', actualCostOverride: 717000, transferToReserve: 283000 },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     dsState = applyMutationPlanToDataset(dsState, close1);
     expect(close1.result.bill.carry_out).toBe(0);
@@ -1289,7 +1289,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
     const close2 = planCloseMonth(
       dsState,
       { month: '2026-11', actualCostOverride: 717000, transferToReserve: 183000 },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     dsState = applyMutationPlanToDataset(dsState, close2);
     expect(close2.result.bill.carry_out).toBe(100000);
@@ -1305,13 +1305,13 @@ describe('domainEngine - SheetService.gs Parity', () => {
         courtFee: 1000000,
         memberIds: ['MEM_001', 'MEM_002'],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     dsState = applyMutationPlanToDataset(dsState, issueDec);
     const closeDec = planCloseMonth(
       dsState,
       { month: '2026-12', actualCostOverride: 1150000, transferToReserve: -50000 },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     expect(closeDec.result.fundSummary?.reserveBalance).toBe(133000); // 183k - 50k
     // carryIn 100k + billed 900k - actual 1150k + rút 50k = -100k
@@ -1336,7 +1336,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         amount: 200000,
         note: 'Trích quỹ dự phòng',
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     const dsAfterXfr = applyMutationPlanToDataset(ds, xfrPlan);
     expect(dsAfterXfr.fund_ledger).toHaveLength(2);
@@ -1376,7 +1376,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         otherAmount: 0,
         shuttleSource: 'CLUB_FUND',
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
 
     expect(createPlan.result.session.payer_id).toBe('MEM_001');
@@ -1413,7 +1413,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         guest_income: 0,
         carry_out: 0,
         status: 'OPEN',
-        created_by: 'tuantrungky@gmail.com',
+        created_by: 'admin.demo@example.com',
         closed_at: '',
         updated_at: '2026-12-01T08:00:00+07:00',
         carry_over_credits: JSON.stringify([
@@ -1429,7 +1429,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         amount: 400000,
         is_paid: true,
         paid_at: '2026-12-02T09:00:00+07:00',
-        confirmed_by: 'tuantrungky@gmail.com',
+        confirmed_by: 'admin.demo@example.com',
       },
     ];
     // Cọc TV +300k, Đặt cọc chủ sân -500k (tiền mặt DEPOSIT_FUND = -200k; Nợ TV=300k; Tài sản sân=500k)
@@ -1446,7 +1446,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         ref_month: '',
         member_id: 'MEM_004',
         note: 'Nạp cọc TV',
-        created_by: 'tuantrungky@gmail.com',
+        created_by: 'admin.demo@example.com',
         created_at: '2026-12-02T08:00:00+07:00',
         updated_at: '2026-12-02T08:00:00+07:00',
       },
@@ -1461,7 +1461,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         transfer_group_id: '',
         ref_month: '',
         note: 'Đặt cọc chủ sân',
-        created_by: 'tuantrungky@gmail.com',
+        created_by: 'admin.demo@example.com',
         created_at: '2026-12-03T08:00:00+07:00',
         updated_at: '2026-12-03T08:00:00+07:00',
       },
@@ -1481,7 +1481,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         is_reconciled: false,
         transfer_content: 'TT_NH_1',
         note: 'Thu hộ nhậu',
-        confirmed_by: 'tuantrungky@gmail.com',
+        confirmed_by: 'admin.demo@example.com',
       },
       {
         settlement_id: 'SET_CLR_OUT',
@@ -1496,7 +1496,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         is_reconciled: false,
         transfer_content: 'TT_NH_2',
         note: 'Ứng trả nhậu',
-        confirmed_by: 'tuantrungky@gmail.com',
+        confirmed_by: 'admin.demo@example.com',
       },
     ];
 
@@ -1556,7 +1556,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
           },
         ],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     let dsState = applyMutationPlanToDataset(ds, savePlan);
 
@@ -1577,7 +1577,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
         otherAmount: 0,
         shuttleSource: 'CLUB_FUND',
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     dsState = applyMutationPlanToDataset(dsState, sesPlan);
 
@@ -1617,13 +1617,13 @@ describe('domainEngine - SheetService.gs Parity', () => {
         shuttleTubeAmount: 1200000,
         memberIds: ['MEM_001', 'MEM_002', 'MEM_003', 'MEM_004'],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     let dsState = applyMutationPlanToDataset(ds, issuePlan);
 
     // Đánh dấu 4/4 MAIN đã đóng đủ 3.200k
     for (const d of issuePlan.result.dues) {
-      const p = planMarkDuePaid(dsState, { dueId: d.due_id, isPaid: true }, 'tuantrungky@gmail.com');
+      const p = planMarkDuePaid(dsState, { dueId: d.due_id, isPaid: true }, 'admin.demo@example.com');
       dsState = applyMutationPlanToDataset(dsState, p);
     }
 
@@ -1631,7 +1631,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
     const stockCheckPlan = planUpdateMonthlyBillChecklist(
       dsState,
       { month: '2026-12', shuttleStockPurchased: true },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     dsState = applyMutationPlanToDataset(dsState, stockCheckPlan);
     let billData = buildMonthlyBillData(dsState, '2026-12');
@@ -1644,7 +1644,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
     const venueCheckPlan = planUpdateMonthlyBillChecklist(
       dsState,
       { month: '2026-12', venuePaid: true },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     dsState = applyMutationPlanToDataset(dsState, venueCheckPlan);
     billData = buildMonthlyBillData(dsState, '2026-12');
@@ -1675,7 +1675,7 @@ describe('domainEngine - SheetService.gs Parity', () => {
           shuttlesPerTube: 10,
         },
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     dsState = applyMutationPlanToDataset(dsState, monthlySesPlan);
     billData = buildMonthlyBillData(dsState, '2026-12');
@@ -1697,14 +1697,14 @@ describe('domainEngine - SheetService.gs Parity', () => {
           },
         ],
       },
-      'tuantrungky@gmail.com'
+      'admin.demo@example.com'
     );
     dsState = applyMutationPlanToDataset(dsState, contribPlan);
     billData = buildMonthlyBillData(dsState, '2026-12');
     expect(billData.fundSummary?.shuttleInventoryQty).toBe(44);
 
     // Check 5: Chốt tháng CLOSED vẫn không trừ trùng 1.200k cầu trong expectedTreasurerBankCash
-    const closePlan = planCloseMonth(dsState, { month: '2026-12' }, 'tuantrungky@gmail.com');
+    const closePlan = planCloseMonth(dsState, { month: '2026-12' }, 'admin.demo@example.com');
     dsState = applyMutationPlanToDataset(dsState, closePlan);
     const closedBillData = buildMonthlyBillData(dsState, '2026-12');
     expect(closedBillData.bill.status).toBe('CLOSED');

@@ -127,9 +127,9 @@ function mockWriteDelay<T>(action: string, value: T, ms = 260): Promise<T> {
 
 function resolveMockActor(idToken: string): { email: string; role: 'ADMIN' | 'EDITOR' | 'MEMBER' } {
   if (idToken === 'MOCK_MEMBER_ID_TOKEN') {
-    return { email: 'member.mock@gmail.com', role: 'MEMBER' };
+    return { email: 'member.demo@example.com', role: 'MEMBER' };
   }
-  return { email: 'tuantrungky@gmail.com', role: 'ADMIN' };
+  return { email: 'admin.demo@example.com', role: 'ADMIN' };
 }
 
 export const mockProvider: DataProvider = {
@@ -176,16 +176,16 @@ export const mockProvider: DataProvider = {
   verifyEditor(idToken: string): Promise<VerifyEditorResponse> {
     if (idToken === 'MOCK_MEMBER_ID_TOKEN') {
       const priv = (mockDataset.members_private || []).find(
-        (p) => p.email === 'member.mock@gmail.com'
+        (p) => p.email === 'member.demo@example.com'
       );
       const linked = priv
         ? mockDataset.members.find((m) => m.member_id === priv.member_id)
-        : mockDataset.members.find((m) => m.email === 'member.mock@gmail.com');
+        : mockDataset.members.find((m) => m.email === 'member.demo@example.com');
       return mockDelay({
         authorized: true,
         isEditor: false,
         isClubMember: true,
-        email: 'member.mock@gmail.com',
+        email: 'member.demo@example.com',
         name: linked?.name || 'Thành viên Demo',
         role: 'MEMBER',
         linkedMemberId: linked?.member_id,
@@ -195,7 +195,7 @@ export const mockProvider: DataProvider = {
       authorized: true,
       isEditor: true,
       isClubMember: true,
-      email: 'tuantrungky@gmail.com',
+      email: 'admin.demo@example.com',
       name: 'Tuấn (Mock)',
       role: 'ADMIN',
       linkedMemberId: 'MEM_002',
