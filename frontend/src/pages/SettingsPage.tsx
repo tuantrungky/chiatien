@@ -1499,7 +1499,14 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
               onSubmit={handleAddEditor}
               className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3 shadow-xs"
             >
-              <h3 className="text-sm font-bold text-slate-900">Cấp quyền Editor mới (ADMIN)</h3>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Phân quyền tài khoản (Admin)</h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  <strong>ADMIN</strong>: toàn quyền mọi module (lịch, công nợ, tài chính, cài đặt).{' '}
+                  <strong>EDITOR</strong>: xem và thao tác đầy đủ trên <strong>Lịch tháng</strong> (lịch cố định, điểm danh &amp; ghi buổi, cầu phát sinh, buổi ăn nhậu).{' '}
+                  <strong>Thành viên</strong> (tài khoản không có trong danh sách): chỉ xem <strong>Lịch tháng</strong>.
+                </p>
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <input
                   type="email"
@@ -1521,8 +1528,8 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
                   onChange={(e) => setNewEdRole(e.target.value as EditorRole)}
                   className="rounded-xl border border-slate-200 px-3 py-2 text-sm bg-white"
                 >
-                  <option value="EDITOR">EDITOR</option>
-                  <option value="ADMIN">ADMIN</option>
+                  <option value="EDITOR">EDITOR (Lịch + Điểm danh &amp; Ghi buổi)</option>
+                  <option value="ADMIN">ADMIN (Toàn quyền)</option>
                 </select>
               </div>
               <button
@@ -1531,7 +1538,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
               >
                 <Plus className="w-4 h-4" />
-                <span>Thêm / Cập nhật Editor</span>
+                <span>Thêm / Cập nhật quyền</span>
               </button>
             </form>
           )}

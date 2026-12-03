@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  Edit3,
   FileSpreadsheet,
   Loader2,
   Lock,
@@ -15,6 +16,7 @@ import {
   Plus,
   QrCode,
   Receipt,
+  RotateCcw,
   Scale,
   Trash2,
   UserCheck,
@@ -35,8 +37,10 @@ import { useToast } from '../contexts/ToastContext';
 import {
   confirmPayment,
   deleteFundLedgerEntry,
+  deleteMonthlyDue,
   markDuePaid,
   updateMonthlyBillChecklist,
+  updateMonthlyDue,
 } from '../services/api';
 import type {
   BootstrapData,
@@ -89,7 +93,7 @@ export function MonthlyBadmintonPage({
   onRefreshAll,
   onOpenExport,
 }: MonthlyBadmintonPageProps) {
-  const { isEditor, idToken, myMemberId, handleApiError } = useAuth();
+  const { isAdmin, idToken, myMemberId, handleApiError } = useAuth();
   const navigate = useNavigate();
   const toast = useToast();
   const todayStr = getTodayDateStr();
@@ -145,12 +149,12 @@ export function MonthlyBadmintonPage({
   }, [bill?.bill_detail]);
   const fundTransactions = useMemo(() => {
     const all = monthlyBill?.fundTransactions || [];
-    if (isEditor) return all;
+    if (isAdmin) return all;
     // Chính sách #6: chênh lệch dư/âm nhỏ của Nhậu (DRINKING_EVENT_FUND / OTHER) chỉ Editor thấy
     return all.filter(
       (t) => !(t.fund_id === 'DRINKING_EVENT_FUND' && t.category === 'OTHER')
     );
-  }, [monthlyBill, isEditor]);
+  }, [monthlyBill, isAdmin]);
   const fundSummary = monthlyBill?.fundSummary;
   const reserveLedgerEntries = monthlyBill?.reserveLedgerEntries || [];
   const filteredFundTransactions = useMemo(() => {
@@ -177,8 +181,19 @@ export function MonthlyBadmintonPage({
   const openContribModal = () => setContribOpen(true);
   const handleOpenCloseModal = () => setCloseOpen(true);
 
+  const [editingDueId, setEditingDueId] = useState<string | null>(null);
+  const [dueAmountStr, setDueAmountStr] = useState<string>('');
+  const [dueCreditNote, setDueCreditNote] = useState<string>('');
+  const [duePaidAtStr, setDuePaidAtStr] = useState<string>('');
+
   const handleToggleDuePaid = async (dueId: string, nextPaid: boolean, memberName: string) => {
-    if (!isEditor || !idToken || busyKey) return;
+    if (!isAdmin || !idToken || busyKey) return;
+    if (
+      !nextPaid &&
+      !window.confirm(`Hoàn tác trạng thái đã đóng tiền cầu tháng của ${memberName}?`)
+    ) {
+      return;
+    }
     setBusyKey(dueId);
     try {
       await markDuePaid(idToken, { dueId, isPaid: nextPaid });
@@ -186,7 +201,7 @@ export function MonthlyBadmintonPage({
       toast.success(
         nextPaid
           ? `Đã xác nhận ${memberName} đóng tiền cầu tháng.`
-          : `Đã bỏ đánh dấu đóng tiền của ${memberName}.`
+          : `Đã hoàn tác đóng tiền cầu tháng của ${memberName}.`
       );
     } catch (err) {
       handleApiError(err);
@@ -195,8 +210,51 @@ export function MonthlyBadmintonPage({
     }
   };
 
+  const handleSaveDueEdit = async (dueId: string, isPaidRow: boolean) => {
+    if (!isAdmin || !idToken || busyKey) return;
+    const amount = Math.round(Number(dueAmountStr));
+    if (!Number.isFinite(amount) || amount < 0) {
+      toast.error('Số tiền phải lớn hơn hoặc bằng 0.');
+      return;
+    }
+    setBusyKey(`edit-${dueId}`);
+    try {
+      await updateMonthlyDue(idToken, {
+        dueId,
+        amount,
+        creditNote: dueCreditNote.trim(),
+        ...(isPaidRow && duePaidAtStr ? { paidAt: duePaidAtStr } : {}),
+      });
+      await onRefreshAll();
+      setEditingDueId(null);
+      toast.success('Đã cập nhật khoản cầu tháng.');
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleDeleteDue = async (dueId: string, memberName: string) => {
+    if (!isAdmin || !idToken || busyKey) return;
+    if (!window.confirm(`Xóa hẳn khoản cầu tháng của ${memberName} khỏi hóa đơn ${formatMonthLabel(activeMonth)}?`)) {
+      return;
+    }
+    setBusyKey(`del-${dueId}`);
+    try {
+      await deleteMonthlyDue(idToken, dueId);
+      await onRefreshAll();
+      if (editingDueId === dueId) setEditingDueId(null);
+      toast.success(`Đã xóa khoản cầu tháng của ${memberName}.`);
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleConfirmGuestAllPaid = async (g: GuestStatItem) => {
-    if (!isEditor || !idToken || busyKey) return;
+    if (!isAdmin || !idToken || busyKey) return;
     const unpaidIds = g.sessions.filter((s) => !s.isPaid).map((s) => s.attendanceId);
     if (unpaidIds.length === 0) return;
 
@@ -248,7 +306,7 @@ export function MonthlyBadmintonPage({
   };
 
   const handleDeleteFundEntry = async (entryId: string) => {
-    if (!isEditor || !idToken || busyKey) return;
+    if (!isAdmin || !idToken || busyKey) return;
     setBusyKey(entryId);
     try {
       await deleteFundLedgerEntry(idToken, entryId, activeMonth);
@@ -265,7 +323,7 @@ export function MonthlyBadmintonPage({
     venuePaid?: boolean;
     shuttleStockPurchased?: boolean;
   }) => {
-    if (!isEditor || !idToken || busyKey) return;
+    if (!isAdmin || !idToken || busyKey) return;
     const key = patch.venuePaid !== undefined ? 'CHECK_VENUE' : 'CHECK_SHUTTLE';
     setBusyKey(key);
     try {
@@ -559,7 +617,7 @@ export function MonthlyBadmintonPage({
               </div>
             )}
 
-            {isEditor && (
+            {isAdmin && (
               <div className="space-y-2.5 pt-1">
                 {/* Checklist tiền mặt đầu tháng (Chính sách #1) */}
                 <div className="rounded-xl bg-slate-50/80 border border-dashed border-slate-300 p-2.5 space-y-1.5">
@@ -662,7 +720,7 @@ export function MonthlyBadmintonPage({
               <TreasurerBalanceCard
                 fundSummary={fundSummary}
                 activeMonth={activeMonth}
-                isEditor={isEditor}
+                isEditor={isAdmin}
                 shuttlesPerTube={shuttlesPerTube}
                 onOpenTransfer={() => setTransferOpen(true)}
                 onOpenReserveHistory={() => setShowReserveHistory((v) => !v)}
@@ -708,7 +766,7 @@ export function MonthlyBadmintonPage({
                       <span>
                         Chưa có giao dịch Quỹ Dự phòng CLB nào (kết chuyển chốt tháng, bổ sung quỹ hoặc chi quà tặng).
                       </span>
-                      {isEditor && (
+                      {isAdmin && (
                         <button
                           type="button"
                           onClick={() => {
@@ -800,7 +858,7 @@ export function MonthlyBadmintonPage({
                 </div>
               </div>
 
-              {isEditor && (
+              {isAdmin && (
                 <button
                   type="button"
                   onClick={openContribModal}
@@ -892,7 +950,7 @@ export function MonthlyBadmintonPage({
                 </div>
               </div>
 
-              {isEditor && (
+              {isAdmin && (
                 <button
                   type="button"
                   onClick={() => setFundTxOpen(true)}
@@ -1056,7 +1114,7 @@ export function MonthlyBadmintonPage({
                           {tx.type === 'INCOME' ? '+' : '-'}
                           {formatVND(tx.amount)}
                         </span>
-                        {isEditor && isTransfer && (
+                        {isAdmin && isTransfer && (
                           <button
                             type="button"
                             onClick={() => void handleDeleteFundEntry(tx.id)}
@@ -1104,7 +1162,7 @@ export function MonthlyBadmintonPage({
             {dues.length === 0 ? (
               <div className="p-8 text-center text-xs sm:text-sm text-slate-500">
                 Chưa phát hành hóa đơn cho {formatMonthLabel(activeMonth)}.
-                {isEditor && ' Bấm "Phát hành hóa đơn tháng" ở trên để tính & chia cho MAIN.'}
+                {isAdmin && ' Bấm "Phát hành hóa đơn tháng" ở trên để tính & chia cho MAIN.'}
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
@@ -1116,109 +1174,216 @@ export function MonthlyBadmintonPage({
                   const ov = !d.is_paid ? getOverdueInfo(dueDateRef, todayStr) : null;
                   const billingPayerId = membersMap.get(d.member_id)?.billing_payer_id;
                   const billingPayerName = billingPayerId ? membersMap.get(billingPayerId)?.name : '';
+                  const isEditingThis = editingDueId === d.due_id;
                   return (
                     <div
                       key={d.due_id}
-                      className={`px-4 py-3 flex items-center justify-between gap-2.5 flex-wrap ${
+                      className={`px-4 py-3 space-y-2.5 ${
                         ov?.rowClass || (isMine ? 'bg-sky-50/40' : '')
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        {d.is_paid ? (
-                          <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
-                        ) : (
-                          <Clock className="w-5 h-5 text-rose-500 shrink-0" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <p className="text-sm font-semibold text-slate-900 truncate">
-                              {d.member_name}
+                      <div className="flex items-center justify-between gap-2.5 flex-wrap">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          {d.is_paid ? (
+                            <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
+                          ) : (
+                            <Clock className="w-5 h-5 text-rose-500 shrink-0" />
+                          )}
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <p className="text-sm font-semibold text-slate-900 truncate">
+                                {d.member_name}
+                              </p>
+                              {isMine && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-600 text-white">
+                                  Bạn
+                                </span>
+                              )}
+                              {d.is_new_member && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-100 text-violet-800">
+                                  Người mới
+                                </span>
+                              )}
+                              {billingPayerName && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-50 text-violet-700">
+                                  Gộp qua: {billingPayerName}
+                                </span>
+                              )}
+                              {hasCredit && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">
+                                  Đã trừ góp cầu
+                                </span>
+                              )}
+                              {!d.is_paid && <OverdueBadge fromDate={dueDateRef} todayStr={todayStr} />}
+                            </div>
+                            <p className="text-xs text-slate-500">
+                              {d.is_paid
+                                ? `Đã đóng ${formatVND(d.amount)}${
+                                    d.paid_at ? ` • ${formatShortDateVN(d.paid_at.slice(0, 10))}` : ''
+                                  }`
+                                : `Cần đóng ${formatVND(d.amount)}`}
+                              {hasCredit &&
+                                ` (Gốc ${formatVND(baseAmt)} − Trừ ${formatVND(d.credit_amount ?? 0)})`}
                             </p>
-                            {isMine && (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-600 text-white">
-                                Bạn
-                              </span>
+                            {d.credit_note && (
+                              <p className="text-[11px] text-blue-700 truncate">{d.credit_note}</p>
                             )}
-                            {d.is_new_member && (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-100 text-violet-800">
-                                Người mới
-                              </span>
-                            )}
-                            {billingPayerName && (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-50 text-violet-700">
-                                Gộp qua: {billingPayerName}
-                              </span>
-                            )}
-                            {hasCredit && (
-                              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700">
-                                Đã trừ góp cầu
-                              </span>
-                            )}
-                            {!d.is_paid && <OverdueBadge fromDate={dueDateRef} todayStr={todayStr} />}
                           </div>
-                          <p className="text-xs text-slate-500">
-                            {d.is_paid
-                              ? `Đã đóng ${formatVND(d.amount)}`
-                              : `Cần đóng ${formatVND(d.amount)}`}
-                            {hasCredit &&
-                              ` (Gốc ${formatVND(baseAmt)} − Trừ ${formatVND(d.credit_amount ?? 0)})`}
-                          </p>
-                          {d.credit_note && (
-                            <p className="text-[11px] text-blue-700 truncate">{d.credit_note}</p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+                          {!d.is_paid && d.amount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onOpenQr({
+                                  title: `${d.member_name} → Thủ quỹ (${treasurer?.name || 'Thủ quỹ'})`,
+                                  subtitle: `Tiền cầu ${formatMonthLabel(activeMonth)}`,
+                                  amount: d.amount,
+                                  transferContent: d.transferContent,
+                                  bankName: treasurer?.bank_name || '',
+                                  bankBin: treasurer?.bank_bin || '',
+                                  accountNo: treasurer?.account_no || '',
+                                  accountName: treasurer?.account_name || treasurer?.name || '',
+                                  vietQrUrl: d.vietQrUrl,
+                                })
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs cursor-pointer"
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                              <span>VietQR</span>
+                            </button>
+                          )}
+
+                          {isAdmin ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (isEditingThis) {
+                                    setEditingDueId(null);
+                                  } else {
+                                    setEditingDueId(d.due_id);
+                                    setDueAmountStr(String(Math.round(d.amount)));
+                                    setDueCreditNote(d.credit_note || '');
+                                    setDuePaidAtStr(d.paid_at ? d.paid_at.slice(0, 10) : todayStr);
+                                  }
+                                }}
+                                disabled={Boolean(busyKey)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                                title="Chỉnh sửa số tiền / ngày đóng"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>{isEditingThis ? 'Đóng' : 'Sửa'}</span>
+                              </button>
+
+                              {d.is_paid ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleDuePaid(d.due_id, false, d.member_name)}
+                                  disabled={Boolean(busyKey)}
+                                  title="Hoàn tác trạng thái đã đóng"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-700 text-xs font-bold cursor-pointer disabled:opacity-60"
+                                >
+                                  {busyKey === d.due_id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>Hoàn tác</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleDuePaid(d.due_id, true, d.member_name)}
+                                  disabled={Boolean(busyKey)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                                >
+                                  {busyKey === d.due_id ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <Check className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>Đã thu</span>
+                                </button>
+                              )}
+                            </>
+                          ) : (
+                            d.is_paid && (
+                              <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg">
+                                Hoàn tất
+                              </span>
+                            )
                           )}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {!d.is_paid && d.amount > 0 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenQr({
-                                title: `${d.member_name} → Thủ quỹ (${treasurer?.name || 'Thủ quỹ'})`,
-                                subtitle: `Tiền cầu ${formatMonthLabel(activeMonth)}`,
-                                amount: d.amount,
-                                transferContent: d.transferContent,
-                                bankName: treasurer?.bank_name || '',
-                                bankBin: treasurer?.bank_bin || '',
-                                accountNo: treasurer?.account_no || '',
-                                accountName: treasurer?.account_name || treasurer?.name || '',
-                                vietQrUrl: d.vietQrUrl,
-                              })
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs cursor-pointer"
-                          >
-                            <QrCode className="w-3.5 h-3.5" />
-                            <span>VietQR</span>
-                          </button>
-                        )}
-
-                        {isEditor ? (
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleDuePaid(d.due_id, !d.is_paid, d.member_name)}
-                            disabled={Boolean(busyKey)}
-                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer disabled:opacity-60 ${
-                              d.is_paid
-                                ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                            }`}
-                          >
-                            {busyKey === d.due_id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Check className="w-3.5 h-3.5" />
-                            )}
-                            <span>{d.is_paid ? 'Đã đóng' : 'Đã thu'}</span>
-                          </button>
-                        ) : (
-                          d.is_paid && (
-                            <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-lg">
-                              Hoàn tất
-                            </span>
-                          )
-                        )}
-                      </div>
+                      {isAdmin && isEditingThis && (
+                        <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end text-xs">
+                          <div className="sm:col-span-3">
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                              Số tiền (VNĐ)
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1000}
+                              value={dueAmountStr}
+                              onChange={(e) => setDueAmountStr(e.target.value)}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
+                            />
+                          </div>
+                          {d.is_paid && (
+                            <div className="sm:col-span-3">
+                              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                                Ngày đã đóng
+                              </label>
+                              <input
+                                type="date"
+                                value={duePaidAtStr}
+                                onChange={(e) => setDuePaidAtStr(e.target.value)}
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                              />
+                            </div>
+                          )}
+                          <div className={d.is_paid ? 'sm:col-span-3' : 'sm:col-span-6'}>
+                            <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                              Ghi chú
+                            </label>
+                            <input
+                              type="text"
+                              value={dueCreditNote}
+                              onChange={(e) => setDueCreditNote(e.target.value)}
+                              placeholder="Ghi chú khớp Excel..."
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
+                            />
+                          </div>
+                          <div className="sm:col-span-3 flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              disabled={Boolean(busyKey)}
+                              onClick={() => void handleSaveDueEdit(d.due_id, d.is_paid)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-60"
+                            >
+                              {busyKey === `edit-${d.due_id}` ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5" />
+                              )}
+                              <span>Lưu</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={Boolean(busyKey)}
+                              onClick={() => void handleDeleteDue(d.due_id, d.member_name)}
+                              className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer disabled:opacity-50"
+                              title="Xóa khoản cầu tháng này"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -1351,7 +1516,7 @@ export function MonthlyBadmintonPage({
                               <QrCode className="w-3.5 h-3.5" />
                               <span>VietQR</span>
                             </button>
-                            {isEditor && (
+                            {isAdmin && (
                               <button
                                 type="button"
                                 onClick={() => void handleConfirmGuestAllPaid(g)}
@@ -1379,7 +1544,7 @@ export function MonthlyBadmintonPage({
       )}
 
       {/* MODAL 1: PHÁT HÀNH / SỬA HÓA ĐƠN THÁNG */}
-      {issueOpen && isEditor && (
+      {issueOpen && isAdmin && (
         <IssueMonthlyBillModal
           activeMonth={activeMonth}
           todayStr={todayStr}
@@ -1392,7 +1557,7 @@ export function MonthlyBadmintonPage({
       )}
 
       {/* MODAL 2: THÊM / SỬA NGƯỜI GÓP ỐNG CẦU TRONG THÁNG */}
-      {contribOpen && isEditor && (
+      {contribOpen && isAdmin && (
         <MonthlyContributionsModal
           activeMonth={activeMonth}
           contributions={contributions}
@@ -1403,7 +1568,7 @@ export function MonthlyBadmintonPage({
       )}
 
       {/* MODAL 3: SỔ THU CHI QUỸ KHÁC */}
-      {fundTxOpen && isEditor && (
+      {fundTxOpen && isAdmin && (
         <MonthlyFundTransactionsModal
           activeMonth={activeMonth}
           transactions={fundTransactions}
@@ -1428,14 +1593,14 @@ export function MonthlyBadmintonPage({
           existingTransactions={fundTransactions}
           existingContributions={contributions}
           sessions={sessions}
-          isEditor={isEditor}
+          isEditor={isAdmin}
           onClose={() => setRestockOpen(false)}
           onSuccess={onRefreshAll}
         />
       )}
 
       {/* MODAL 4: CHỐT THÁNG */}
-      {closeOpen && isEditor && (
+      {closeOpen && isAdmin && (
         <CloseMonthModal
           activeMonth={activeMonth}
           defaultCarryOut={bill?.carry_out ?? 0}
@@ -1448,7 +1613,7 @@ export function MonthlyBadmintonPage({
       )}
 
       {/* MODAL 5: KẾT CHUYỂN GIỮA CÁC QUỸ */}
-      {transferOpen && isEditor && (
+      {transferOpen && isAdmin && (
         <TransferFundsModal
           activeMonth={activeMonth}
           operatingBalance={fundSummary?.operatingCashBalance ?? bill?.cash_balance ?? 0}

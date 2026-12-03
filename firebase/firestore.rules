@@ -34,16 +34,16 @@ service cloud.firestore {
       );
     }
 
-    // Cấu hình mã mời CLB (chỉ Editor đọc/ghi; Rules tự đối chiếu server-side khi thành viên nhập mã)
+    // Cấu hình mã mời CLB (chỉ Admin đọc/ghi; Rules tự đối chiếu server-side khi thành viên nhập mã)
     match /club_security/{docId} {
-      allow read, write: if isEditor();
+      allow read, write: if isAdmin();
     }
 
     // Danh sách email thành viên được phép xem App (Cách A: Admin duyệt + Cách B: tự gia nhập qua Mã mời)
     match /allowed_emails/{email} {
-      allow get: if isSignedIn() && (userEmail() == email || isEditor());
-      allow list: if isEditor();
-      allow create: if isEditor() || (
+      allow get: if isSignedIn() && (userEmail() == email || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() || (
         isSignedIn()
         && userEmail() == email
         && exists(/databases/$(database)/documents/club_security/invite)
@@ -59,38 +59,59 @@ service cloud.firestore {
         && request.resource.data.invite_code is string
         && request.resource.data.invite_code == get(/databases/$(database)/documents/club_security/invite).data.code
       );
-      allow update, delete: if isEditor();
+      allow update, delete: if isAdmin();
     }
 
-    // Dữ liệu CLB chỉ dành cho Thành viên trong nhóm (đã đăng nhập Google + nằm trong whitelist/mã mời hoặc Editor)
-    match /sessions/{id} { allow read: if isClubMember(); allow write: if isEditor(); }
-    match /attendance/{id} { allow read: if isClubMember(); allow write: if isEditor(); }
-    match /session_items/{id} { allow read: if isClubMember(); allow write: if isEditor(); }
+    // Lịch đánh: Thành viên xem được lịch; Editor & Admin được chỉnh sửa lịch
     match /schedule/{id} { allow read: if isClubMember(); allow write: if isEditor(); }
-    match /monthly_bills/{id} { allow read: if isClubMember(); allow write: if isEditor(); }
-    match /monthly_dues/{id} { allow read: if isClubMember(); allow write: if isEditor(); }
-    match /settlements/{id} { allow read: if isClubMember(); allow write: if isEditor(); }
-    match /fund_ledger/{id} { allow read: if isClubMember(); allow write: if isEditor(); }
-    match /settings/{id} { allow read: if isClubMember(); allow write: if isEditor(); }
     match /_meta/{id} { allow read: if isClubMember(); allow write: if isEditor(); }
 
-    // Thông tin thành viên cho App & VietQR (KHÔNG chứa phone/email)
+    // Thành viên & Cài đặt cơ bản: Thành viên đọc để hiển thị lịch; Editor được thêm khách vãng lai khi điểm danh buổi; Admin toàn quyền
     match /members/{memberId} {
       allow read: if isClubMember();
-      allow write: if isEditor();
+      allow create: if isAdmin() || (
+        isEditor()
+        && request.resource.data.type == 'GUEST'
+      );
+      allow update, delete: if isAdmin();
+    }
+    match /settings/{id} {
+      allow read: if isClubMember();
+      allow write: if isAdmin();
     }
 
-    // Vùng riêng tư: chỉ Editor đọc/ghi toàn bộ; Thành viên chỉ đọc dòng liên kết sẵn với email mình (không cho tự ghi để tránh lộ SĐT người khác)
+    // Buổi chơi, điểm danh, hóa đơn món trên Lịch: Editor & Admin đọc/tạo/sửa; chỉ Admin được xóa buổi & thao tác tài chính
+    match /sessions/{id} {
+      allow read, create, update: if isEditor();
+      allow delete: if isAdmin();
+    }
+    match /attendance/{id} { allow read, write: if isEditor(); }
+    match /session_items/{id} { allow read, write: if isEditor(); }
+
+    // Dữ liệu tài chính, công nợ, quỹ CLB: chỉ ADMIN mới có quyền đọc/ghi
+    match /monthly_bills/{id} { allow read, write: if isAdmin(); }
+    match /monthly_dues/{id} { allow read, write: if isAdmin(); }
+    match /settlements/{id} { allow read, write: if isAdmin(); }
+    match /fund_ledger/{id} { allow read, write: if isAdmin(); }
+    match /manual_debts/{id} { allow read, write: if isAdmin(); }
+
+    // Vùng riêng tư: chỉ Admin đọc/ghi toàn bộ; Editor tạo hồ sơ rỗng cho khách vãng lai mới; Thành viên đọc dòng của mình
     match /members_private/{memberId} {
-      allow read: if isEditor() || (isClubMember() && resource.data.email == userEmail());
-      allow write: if isEditor();
+      allow read: if isAdmin() || (isClubMember() && resource.data.email == userEmail());
+      allow create: if isAdmin() || (
+        isEditor()
+        && request.resource.data.keys().hasOnly(['member_id', 'phone', 'email', 'updated_at'])
+        && request.resource.data.phone == ''
+        && request.resource.data.email == ''
+      );
+      allow update, delete: if isAdmin();
     }
 
     // Bảng tự liên kết tên thành viên (chỉ lưu email <-> member_id, tách rời khỏi SĐT ở members_private)
     match /member_links/{email} {
-      allow get: if isClubMember() && (userEmail() == email || isEditor());
-      allow list: if isEditor();
-      allow create, update: if isEditor() || (
+      allow get: if isClubMember() && (userEmail() == email || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() || (
         isClubMember()
         && userEmail() == email
         && request.resource.data.keys().hasOnly(['email', 'member_id', 'updated_at'])
@@ -98,13 +119,13 @@ service cloud.firestore {
         && request.resource.data.member_id is string
         && exists(/databases/$(database)/documents/members/$(request.resource.data.member_id))
       );
-      allow delete: if isEditor() || (isClubMember() && userEmail() == email);
+      allow delete: if isAdmin() || (isClubMember() && userEmail() == email);
     }
 
-    // Bảo vệ danh sách editors: user thường chỉ get được doc của chính email mình
+    // Bảo vệ danh sách editors: user thường chỉ get được doc của chính email mình; chỉ Admin xem & ghi toàn bộ
     match /editors/{email} {
-      allow get: if isSignedIn() && (userEmail() == email || isEditor());
-      allow list: if isEditor();
+      allow get: if isSignedIn() && (userEmail() == email || isAdmin());
+      allow list: if isAdmin();
       allow write: if isAdmin();
     }
 

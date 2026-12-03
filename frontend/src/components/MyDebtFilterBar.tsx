@@ -39,7 +39,7 @@ export function MyDebtFilterBar({
   );
 
   const mySummary = useMemo(() => {
-    if (!myMemberId) return { badminton: 0, drinking: 0, total: 0 };
+    if (!myMemberId) return { badminton: 0, drinking: 0, manual: 0, total: 0 };
     const monthly = (debts?.badminton.monthlyDues || [])
       .filter((d) => d.member_id === myMemberId)
       .reduce((s, d) => s + d.amount, 0);
@@ -52,8 +52,11 @@ export function MyDebtFilterBar({
     const drinking = simplifiedDrinkingDebts.transfers
       .filter((tr) => tr.fromMember.member_id === myMemberId)
       .reduce((s, tr) => s + tr.amount, 0);
+    const manual = (debts?.manual?.items || [])
+      .filter((md) => md.member_id === myMemberId && !(md.target_type === 'CLUB_FUND' && md.direction === 'CREDITOR_OWES'))
+      .reduce((s, md) => s + md.amount, 0);
     const badminton = monthly + guest + adhoc;
-    return { badminton, drinking, total: badminton + drinking };
+    return { badminton, drinking, manual, total: badminton + drinking + manual };
   }, [myMemberId, debts, simplifiedDrinkingDebts]);
 
   return (
@@ -142,6 +145,11 @@ export function MyDebtFilterBar({
                   {mySummary.drinking > 0 && (
                     <span className="px-2 py-0.5 rounded-full bg-orange-100 text-orange-800 font-semibold">
                       Ăn nhậu: {formatVND(mySummary.drinking)}
+                    </span>
+                  )}
+                  {mySummary.manual > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 font-semibold">
+                      Quỹ khác / Nợ lẻ: {formatVND(mySummary.manual)}
                     </span>
                   )}
                 </div>

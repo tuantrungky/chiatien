@@ -169,6 +169,27 @@ var SHEET_SCHEMA = {
     'created_by',
     'created_at',
     'updated_at'
+  ],
+  Manual_Debts: [
+    'debt_id',
+    'date',
+    'member_id',
+    'member_name',
+    'title',
+    'target_type',
+    'fund_id',
+    'creditor_id',
+    'creditor_name',
+    'direction',
+    'amount',
+    'is_paid',
+    'paid_at',
+    'settlement_id',
+    'fund_ledger_entry_id',
+    'note',
+    'created_by',
+    'created_at',
+    'updated_at'
   ]
 };
 
@@ -189,7 +210,13 @@ var TEXT_COLUMNS = {
   entry_type: true,
   member_id: true,
   transfer_group_id: true,
-  ref_month: true
+  ref_month: true,
+  debt_id: true,
+  target_type: true,
+  creditor_id: true,
+  direction: true,
+  settlement_id: true,
+  fund_ledger_entry_id: true
 };
 
 var DEFAULT_SETTINGS_ROWS = [
@@ -1194,15 +1221,35 @@ function computeDebtsData() {
 
   var rawDues = getSheetObjects_('Monthly_Dues');
   var monthlyDues = [];
+  var paidMonthlyDues = [];
   var totalMonthlyUnpaid = 0;
   for (var di = 0; di < rawDues.length; di++) {
     var d = rawDues[di];
-    if (toBoolean_(d.is_paid)) continue;
     var dAmt = toInt_(d.amount, 0);
-    if (dAmt <= 0) continue;
     var dmId = String(d.member_id || '').trim();
-    var dmName = membersMap[dmId] ? membersMap[dmId].name : dmId;
+    var dmName = membersMap[dmId] ? membersMap[dmId].name : (String(d.member_name || '').trim() || dmId);
     var dMonth = String(d.month || '').trim();
+    var dIssuedAt = String(d.issued_at || '').trim() || (billUpdatedAtByMonth[dMonth] ? billUpdatedAtByMonth[dMonth].slice(0, 10) : (dMonth + '-01'));
+    if (toBoolean_(d.is_paid)) {
+      paidMonthlyDues.push({
+        due_id: String(d.due_id || '').trim(),
+        month: dMonth,
+        member_id: dmId,
+        member_name: dmName,
+        amount: dAmt,
+        base_amount: toInt_(d.base_amount, dAmt),
+        credit_amount: toInt_(d.credit_amount, 0),
+        credit_note: String(d.credit_note || '').trim(),
+        issued_at: dIssuedAt,
+        is_paid: true,
+        paid_at: String(d.paid_at || ''),
+        confirmed_by: String(d.confirmed_by || '').trim(),
+        transferContent: '',
+        vietQrUrl: null
+      });
+      continue;
+    }
+    if (dAmt <= 0) continue;
     var dTreasurerName = treasurer ? treasurer.name : 'Thu quy';
     var dContent = stripVietnameseDiacritics_(
       settings.transfer_prefix + ' ' + dmName + ' tra ' + dTreasurerName + ' cau T' + dMonth.slice(5, 7)
@@ -1218,13 +1265,18 @@ function computeDebtsData() {
       base_amount: toInt_(d.base_amount, dAmt),
       credit_amount: toInt_(d.credit_amount, 0),
       credit_note: String(d.credit_note || '').trim(),
-      issued_at: String(d.issued_at || '').trim() || (billUpdatedAtByMonth[dMonth] ? billUpdatedAtByMonth[dMonth].slice(0, 10) : (dMonth + '-01')),
+      issued_at: dIssuedAt,
       is_paid: false,
       paid_at: '',
       transferContent: dContent,
       vietQrUrl: buildVietQrUrl_(treasurer, dAmt, dContent, settings.vietqr_template)
     });
   }
+  paidMonthlyDues.sort(function (a, b) {
+    var ka = String(a.paid_at || a.month || '');
+    var kb = String(b.paid_at || b.month || '');
+    return kb < ka ? -1 : (kb > ka ? 1 : 0);
+  });
 
   var attRows = getSheetObjects_('Attendance');
   var guestDues = [];
@@ -1483,6 +1535,7 @@ function computeDebtsData() {
   var recentDrinkingSettlements = [];
   var unreconciledDrinkingSettlements = [];
   var recentBadmintonSettlements = [];
+  var recentManualSettlements = [];
   for (var ki = 0; ki < settlementRows.length; ki++) {
     var st = settlementRows[ki];
     var stCat = String(st.category || 'DRINKING').trim().toUpperCase();
@@ -1490,6 +1543,7 @@ function computeDebtsData() {
     var toId = String(st.to_member_id || '').trim();
     var sAmt = toInt_(st.amount, 0);
     var isRec = toBoolean_(st.is_reconciled);
+    var srcLedgerStr = String(st.source_ledger_ids || '').trim();
 
     var stObj = {
       settlement_id: String(st.settlement_id || '').trim(),
@@ -1502,12 +1556,17 @@ function computeDebtsData() {
       method: String(st.method || '').trim().toUpperCase(),
       category: stCat === 'BADMINTON' ? 'BADMINTON' : 'DRINKING',
       source_attendance_ids: String(st.source_attendance_ids || ''),
-      source_ledger_ids: String(st.source_ledger_ids || ''),
+      source_ledger_ids: srcLedgerStr,
       is_reconciled: isRec,
       transfer_content: String(st.transfer_content || '').trim(),
       note: String(st.note || '').trim(),
       confirmed_by: String(st.confirmed_by || '').trim()
     };
+
+    if (srcLedgerStr.indexOf('MDB:') === 0) {
+      recentManualSettlements.push(stObj);
+      continue;
+    }
 
     if (stCat === 'BADMINTON') {
       recentBadmintonSettlements.push(stObj);
@@ -1537,6 +1596,9 @@ function computeDebtsData() {
     return a.settled_at < b.settled_at ? 1 : -1;
   });
   recentBadmintonSettlements.sort(function (a, b) {
+    return a.settled_at < b.settled_at ? 1 : -1;
+  });
+  recentManualSettlements.sort(function (a, b) {
     return a.settled_at < b.settled_at ? 1 : -1;
   });
 
@@ -1692,28 +1754,122 @@ function computeDebtsData() {
     delete trItem.sessionIds_;
   }
 
+  var manualRows = getOptionalSheetObjects_('Manual_Debts');
+  var manualItems = [];
+  var manualPaidItems = [];
+  var manualMemberOwes = 0;
+  var manualFundRefunds = 0;
+  var manualClubFundOutstanding = 0;
+  for (var mdi = 0; mdi < manualRows.length; mdi++) {
+    var md = manualRows[mdi];
+    var mdAmt = toInt_(md.amount, 0);
+    if (mdAmt <= 0) continue;
+    var mdMemberId = String(md.member_id || '').trim();
+    var mdMember = membersMap[mdMemberId] || null;
+    var mdMemberName = mdMember ? mdMember.name : (String(md.member_name || '').trim() || mdMemberId);
+    var mdTargetType = String(md.target_type || 'CLUB_FUND').trim().toUpperCase() === 'MEMBER' ? 'MEMBER' : 'CLUB_FUND';
+    var mdCreditorId = mdTargetType === 'CLUB_FUND'
+      ? (String(md.creditor_id || '').trim() || treasurerId)
+      : String(md.creditor_id || '').trim();
+    var mdCreditor = membersMap[mdCreditorId] || (mdTargetType === 'CLUB_FUND' ? treasurer : null);
+    var mdCreditorName = mdCreditor ? mdCreditor.name : (String(md.creditor_name || '').trim() || 'Thủ quỹ');
+    var mdDirection = String(md.direction || 'DEBTOR_OWES').trim().toUpperCase() === 'CREDITOR_OWES' ? 'CREDITOR_OWES' : 'DEBTOR_OWES';
+    var isRefund = mdTargetType === 'CLUB_FUND' && mdDirection === 'CREDITOR_OWES';
+    var mdTitle = String(md.title || '').trim();
+    var isMdPaid = toBoolean_(md.is_paid);
+    var mdContent = stripVietnameseDiacritics_(
+      settings.transfer_prefix + ' ' + (isRefund ? mdCreditorName : mdMemberName) + ' tra ' + (isRefund ? mdMemberName : mdCreditorName) + ' ' + (mdTitle || 'cong no')
+    ).slice(0, 50);
+    var qrMember = isRefund ? mdMember : mdCreditor;
+
+    var builtMdItem = {
+      debt_id: String(md.debt_id || '').trim(),
+      date: String(md.date || '').trim(),
+      member_id: mdMemberId,
+      member_name: mdMemberName,
+      title: mdTitle,
+      target_type: mdTargetType,
+      fund_id: mdTargetType === 'CLUB_FUND' ? normalizeFundId_(md.fund_id) : '',
+      creditor_id: mdCreditorId,
+      creditor_name: mdCreditorName,
+      direction: mdDirection,
+      amount: mdAmt,
+      is_paid: isMdPaid,
+      paid_at: isMdPaid ? String(md.paid_at || '') : '',
+      settlement_id: isMdPaid ? String(md.settlement_id || '') : '',
+      fund_ledger_entry_id: isMdPaid ? String(md.fund_ledger_entry_id || '') : '',
+      note: String(md.note || '').trim(),
+      created_by: String(md.created_by || '').trim(),
+      created_at: String(md.created_at || ''),
+      updated_at: String(md.updated_at || ''),
+      creditorBank: (mdCreditor && mdCreditor.bank_bin) ? {
+        bankBin: mdCreditor.bank_bin,
+        bankName: mdCreditor.bank_name,
+        accountNo: mdCreditor.account_no,
+        accountName: mdCreditor.account_name || mdCreditor.name
+      } : null,
+      memberBank: (mdMember && mdMember.bank_bin) ? {
+        bankBin: mdMember.bank_bin,
+        bankName: mdMember.bank_name,
+        accountNo: mdMember.account_no,
+        accountName: mdMember.account_name || mdMember.name
+      } : null,
+      transferContent: mdContent,
+      vietQrUrl: !isMdPaid ? buildVietQrUrl_(qrMember, mdAmt, mdContent, settings.vietqr_template) : null
+    };
+
+    if (isMdPaid) {
+      manualPaidItems.push(builtMdItem);
+      continue;
+    }
+
+    if (isRefund) manualFundRefunds += mdAmt;
+    else {
+      manualMemberOwes += mdAmt;
+      if (mdTargetType === 'CLUB_FUND') manualClubFundOutstanding += mdAmt;
+    }
+    manualItems.push(builtMdItem);
+  }
+  manualItems.sort(function (a, b) {
+    return a.date < b.date ? 1 : -1;
+  });
+  manualPaidItems.sort(function (a, b) {
+    var ka = String(a.paid_at || a.date || '');
+    var kb = String(b.paid_at || b.date || '');
+    return kb < ka ? -1 : (kb > ka ? 1 : 0);
+  });
+
   return {
     treasurerMemberId: treasurerId,
     badminton: {
       treasurerMemberId: treasurerId,
       treasurerBank: treasurerBank,
       monthlyDues: monthlyDues,
+      paidMonthlyDues: paidMonthlyDues,
       guestDues: guestDues,
       adhocDues: adhocDues,
       totalMonthlyUnpaid: totalMonthlyUnpaid,
       totalGuestUnpaid: totalGuestUnpaid,
       totalAdhocUnpaid: totalAdhocUnpaid,
       totalOutstanding: totalMonthlyUnpaid + totalGuestUnpaid + totalAdhocUnpaid,
-      recentSettlements: recentBadmintonSettlements.slice(0, 30)
+      recentSettlements: recentBadmintonSettlements
     },
     drinking: {
       netBalances: netBalances,
       simplifiedTransfers: simplifiedTransfers,
       unpaidAttendances: drinkingUnpaidAttendances,
-      recentSettlements: recentDrinkingSettlements.slice(0, 30),
+      recentSettlements: recentDrinkingSettlements,
       unreconciledSettlements: unreconciledDrinkingSettlements,
       totalOutstanding: totalDrinkingOutstanding,
       imbalanceAmount: imbalanceAmount
+    },
+    manual: {
+      items: manualItems,
+      paidItems: manualPaidItems,
+      totalMemberOwes: manualMemberOwes,
+      totalFundRefunds: manualFundRefunds,
+      totalClubFundOutstanding: manualClubFundOutstanding,
+      recentSettlements: recentManualSettlements
     }
   };
 }
@@ -4944,6 +5100,39 @@ function undoSettlementRecord(payload) {
   }
   if (!target) throw createAppError_('NOT_FOUND', 'Không tìm thấy giao dịch thanh toán ' + settlementId);
 
+  var rawLedgerRef = String(target.source_ledger_ids || '').trim();
+  if (rawLedgerRef.indexOf('MDB:') === 0) {
+    var mdbId = rawLedgerRef.slice(4).trim();
+    var mdbNow = nowIso_();
+    var ledgerIdToDel = 'FLG_MDB_' + mdbId;
+    ensureSheetExists_('Manual_Debts');
+    updateRowsByCondition_(
+      'Manual_Debts',
+      function (row) { return String(row.debt_id || '').trim() === mdbId; },
+      function (row) {
+        if (String(row.fund_ledger_entry_id || '').trim()) {
+          ledgerIdToDel = String(row.fund_ledger_entry_id).trim();
+        }
+        row.is_paid = false;
+        row.paid_at = '';
+        row.settlement_id = '';
+        row.fund_ledger_entry_id = '';
+        row.updated_at = mdbNow;
+        return row;
+      }
+    );
+    deleteRowsByCondition_('Club_Fund_Ledger', function (row) {
+      return String(row.entry_id || '').trim() === ledgerIdToDel;
+    });
+    deleteRowsByCondition_('Settlements', function (row) {
+      return String(row.settlement_id || '').trim() === settlementId;
+    });
+    return {
+      undoneSettlementId: settlementId,
+      updatedDebts: computeDebtsData()
+    };
+  }
+
   function parseRecIds_(raw) {
     var txt = String(raw || '').trim();
     if (txt.indexOf('REC:') !== 0) return [];
@@ -5753,6 +5942,29 @@ function exportRawTablesRecord(authInfo) {
     });
 
     var editorsRaw = getEditorsList();
+    var manualDebtsRaw = getOptionalSheetObjects_('Manual_Debts').map(function (r) {
+      return {
+        debt_id: String(r.debt_id || '').trim(),
+        date: String(r.date || '').trim(),
+        member_id: String(r.member_id || '').trim(),
+        member_name: String(r.member_name || '').trim(),
+        title: String(r.title || '').trim(),
+        target_type: String(r.target_type || 'CLUB_FUND').trim().toUpperCase(),
+        fund_id: String(r.fund_id || '').trim(),
+        creditor_id: String(r.creditor_id || '').trim(),
+        creditor_name: String(r.creditor_name || '').trim(),
+        direction: String(r.direction || 'DEBTOR_OWES').trim().toUpperCase(),
+        amount: toInt_(r.amount, 0),
+        is_paid: toBoolean_(r.is_paid),
+        paid_at: String(r.paid_at || ''),
+        settlement_id: String(r.settlement_id || '').trim(),
+        fund_ledger_entry_id: String(r.fund_ledger_entry_id || '').trim(),
+        note: String(r.note || '').trim(),
+        created_by: String(r.created_by || '').trim(),
+        created_at: String(r.created_at || ''),
+        updated_at: String(r.updated_at || '')
+      };
+    });
 
     return {
       tables: {
@@ -5765,6 +5977,7 @@ function exportRawTablesRecord(authInfo) {
         monthly_dues: monthlyDuesRaw,
         settlements: settlementsRaw,
         fund_ledger: fundLedgerRaw,
+        manual_debts: manualDebtsRaw,
         settings: settingsRaw,
         editors: editorsRaw
       },
@@ -5840,6 +6053,7 @@ function importRawTablesRecord(payload, authInfo) {
     ['Monthly_Dues', tables.monthly_dues || []],
     ['Settlements', tables.settlements || []],
     ['Club_Fund_Ledger', tables.fund_ledger || []],
+    ['Manual_Debts', tables.manual_debts || []],
     ['Settings', tables.settings || []],
     ['Editors', tables.editors || []]
   ];
@@ -5855,4 +6069,397 @@ function importRawTablesRecord(payload, authInfo) {
     importedCounts: importedCounts,
     importedAt: nowIso_()
   };
+}
+
+// ============================================================================
+// PER-USER DEBT EDITING & MANUAL DEBTS (GAS PARITY)
+// ============================================================================
+
+function mapManualDebtCategory_(fundId, isRefund) {
+  if (fundId === 'RESERVE_FUND') return isRefund ? 'OTHER' : 'RESERVE_TOPUP';
+  if (fundId === 'DEPOSIT_FUND') return isRefund ? 'MEMBER_DEPOSIT_REFUND' : 'MEMBER_DEPOSIT';
+  if (fundId === 'DRINKING_EVENT_FUND') return isRefund ? 'DRINKING_PARTY' : 'DRINKING_SURPLUS';
+  if (fundId === 'SHUTTLE_INVENTORY') return 'OTHER';
+  return 'CUSTOM_MEMBER';
+}
+
+function upsertManualDebtRecord(payload, editorEmail) {
+  var p = payload || {};
+  ensureSheetExists_('Manual_Debts');
+  var membersMap = buildMembersMap_(getMembersList(false));
+  var settings = getSettingsMap();
+  var memberId = String(p.memberId || '').trim();
+  if (!memberId || !membersMap[memberId]) {
+    throw createAppError_('NOT_FOUND', 'Không tìm thấy thành viên ' + memberId);
+  }
+  var title = String(p.title || '').trim();
+  if (!title) throw createAppError_('BAD_REQUEST', 'Vui lòng nhập nội dung khoản nợ.');
+  var dateStr = String(p.date || todayDateStr_()).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    throw createAppError_('BAD_REQUEST', 'Ngày nợ phải đúng định dạng YYYY-MM-DD.');
+  }
+  var amount = toInt_(p.amount, 0);
+  if (amount <= 0) throw createAppError_('BAD_REQUEST', 'Số tiền phải lớn hơn 0.');
+
+  var targetType = String(p.targetType || 'CLUB_FUND').trim().toUpperCase() === 'MEMBER' ? 'MEMBER' : 'CLUB_FUND';
+  var fundId = '';
+  var creditorId = '';
+  var direction = 'DEBTOR_OWES';
+  if (targetType === 'CLUB_FUND') {
+    fundId = normalizeFundId_(p.fundId || 'OPERATING_FUND');
+    creditorId = String(p.creditorId || settings.treasurer_member_id || '').trim();
+    direction = String(p.direction || '').trim().toUpperCase() === 'CREDITOR_OWES' ? 'CREDITOR_OWES' : 'DEBTOR_OWES';
+  } else {
+    creditorId = String(p.creditorId || '').trim();
+    if (!creditorId || !membersMap[creditorId] || creditorId === memberId) {
+      throw createAppError_('BAD_REQUEST', 'Chủ nợ thành viên không hợp lệ.');
+    }
+  }
+
+  var existingId = String(p.debtId || '').trim();
+  var now = nowIso_();
+  var creditorName = creditorId && membersMap[creditorId] ? membersMap[creditorId].name : 'Thủ quỹ CLB';
+  var savedDebt = {
+    debt_id: existingId || generateId_('MDB'),
+    date: dateStr,
+    member_id: memberId,
+    member_name: membersMap[memberId].name,
+    title: title,
+    target_type: targetType,
+    fund_id: fundId,
+    creditor_id: creditorId,
+    creditor_name: creditorName,
+    direction: direction,
+    amount: amount,
+    is_paid: false,
+    paid_at: '',
+    settlement_id: '',
+    fund_ledger_entry_id: '',
+    note: String(p.note || '').trim(),
+    created_by: editorEmail,
+    created_at: now,
+    updated_at: now
+  };
+
+  if (existingId) {
+    var updated = updateRowsByCondition_(
+      'Manual_Debts',
+      function (row) { return String(row.debt_id || '').trim() === existingId; },
+      function (row) {
+        if (toBoolean_(row.is_paid)) {
+          throw createAppError_('BAD_REQUEST', 'Khoản nợ đã thanh toán, hãy hoàn tác trước khi sửa.');
+        }
+        savedDebt.created_by = String(row.created_by || editorEmail);
+        savedDebt.created_at = String(row.created_at || now);
+        return savedDebt;
+      }
+    );
+    if (updated === 0) appendObjects_('Manual_Debts', [savedDebt]);
+  } else {
+    appendObjects_('Manual_Debts', [savedDebt]);
+  }
+
+  return { debt: savedDebt, debts: computeDebtsData() };
+}
+
+function markManualDebtPaidRecord(payload, editorEmail) {
+  var p = payload || {};
+  var debtId = String(p.debtId || '').trim();
+  if (!debtId) throw createAppError_('BAD_REQUEST', 'Thiếu debtId.');
+  ensureSheetExists_('Manual_Debts');
+  var rows = getOptionalSheetObjects_('Manual_Debts');
+  var target = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].debt_id || '').trim() === debtId) { target = rows[i]; break; }
+  }
+  if (!target) throw createAppError_('NOT_FOUND', 'Không tìm thấy khoản nợ ' + debtId);
+
+  var nextPaid = p.isPaid !== undefined ? toBoolean_(p.isPaid) : true;
+  var now = nowIso_();
+  var membersMap = buildMembersMap_(getMembersList(false));
+  var settings = getSettingsMap();
+  var updatedDebt = null;
+
+  if (nextPaid) {
+    if (toBoolean_(target.is_paid)) {
+      throw createAppError_('CONFLICT_LOCK', 'Khoản nợ này đã được thanh toán trước đó.');
+    }
+    var paidDate = (p.paidDate && /^\d{4}-\d{2}-\d{2}$/.test(String(p.paidDate).trim()))
+      ? String(p.paidDate).trim()
+      : todayDateStr_();
+    var settlementId = generateId_('SET');
+    var isRefund = String(target.target_type || '').toUpperCase() === 'CLUB_FUND' &&
+      String(target.direction || '').toUpperCase() === 'CREDITOR_OWES';
+    var resolvedCredId = String(target.creditor_id || settings.treasurer_member_id || target.member_id).trim();
+    var fromId = isRefund ? resolvedCredId : String(target.member_id).trim();
+    var toId = isRefund ? String(target.member_id).trim() : resolvedCredId;
+    var amt = toInt_(target.amount, 0);
+
+    appendObjects_('Settlements', [{
+      settlement_id: settlementId,
+      from_member_id: fromId,
+      to_member_id: toId,
+      amount: amt,
+      settled_at: now,
+      method: String(p.method || 'VIETQR').trim().toUpperCase(),
+      category: String(target.fund_id || '') === 'DRINKING_EVENT_FUND' ? 'DRINKING' : 'BADMINTON',
+      source_attendance_ids: '',
+      source_ledger_ids: 'MDB:' + debtId,
+      is_reconciled: true,
+      transfer_content: '',
+      note: '[Khớp công nợ] ' + String(target.title || ''),
+      confirmed_by: editorEmail
+    }]);
+
+    var ledgerId = '';
+    if (String(target.target_type || 'CLUB_FUND').toUpperCase() === 'CLUB_FUND') {
+      ensureSheetExists_('Club_Fund_Ledger');
+      var fId = normalizeFundId_(target.fund_id || 'OPERATING_FUND');
+      ledgerId = 'FLG_MDB_' + debtId;
+      appendObjects_('Club_Fund_Ledger', [{
+        entry_id: ledgerId,
+        date: paidDate,
+        month: paidDate.slice(0, 7),
+        fund_id: fId,
+        entry_type: isRefund ? 'EXPENSE' : 'INCOME',
+        category: mapManualDebtCategory_(fId, isRefund),
+        amount: amt,
+        shuttle_qty_delta: 0,
+        member_id: String(target.member_id || '').trim(),
+        transfer_group_id: '',
+        ref_month: paidDate.slice(0, 7),
+        note: '[Khớp công nợ] ' + (membersMap[target.member_id] ? membersMap[target.member_id].name : target.member_id) + ': ' + String(target.title || ''),
+        created_by: editorEmail,
+        created_at: now,
+        updated_at: now
+      }]);
+    }
+
+    updateRowsByCondition_(
+      'Manual_Debts',
+      function (row) { return String(row.debt_id || '').trim() === debtId; },
+      function (row) {
+        row.is_paid = true;
+        row.paid_at = now;
+        row.settlement_id = settlementId;
+        row.fund_ledger_entry_id = ledgerId;
+        row.updated_at = now;
+        updatedDebt = row;
+        return row;
+      }
+    );
+  } else {
+    var delSetId = String(target.settlement_id || '').trim();
+    var delLedId = String(target.fund_ledger_entry_id || ('FLG_MDB_' + debtId)).trim();
+    if (delSetId) {
+      deleteRowsByCondition_('Settlements', function (row) { return String(row.settlement_id || '').trim() === delSetId; });
+    }
+    deleteRowsByCondition_('Club_Fund_Ledger', function (row) { return String(row.entry_id || '').trim() === delLedId; });
+    updateRowsByCondition_(
+      'Manual_Debts',
+      function (row) { return String(row.debt_id || '').trim() === debtId; },
+      function (row) {
+        row.is_paid = false;
+        row.paid_at = '';
+        row.settlement_id = '';
+        row.fund_ledger_entry_id = '';
+        row.updated_at = now;
+        updatedDebt = row;
+        return row;
+      }
+    );
+  }
+
+  return { debt: updatedDebt, debts: computeDebtsData() };
+}
+
+function deleteManualDebtRecord(payload) {
+  var p = payload || {};
+  var debtId = String(p.debtId || '').trim();
+  if (!debtId) throw createAppError_('BAD_REQUEST', 'Thiếu debtId.');
+  ensureSheetExists_('Manual_Debts');
+  var rows = getOptionalSheetObjects_('Manual_Debts');
+  var target = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].debt_id || '').trim() === debtId) { target = rows[i]; break; }
+  }
+  if (!target) throw createAppError_('NOT_FOUND', 'Không tìm thấy khoản nợ ' + debtId);
+
+  deleteRowsByCondition_('Manual_Debts', function (row) { return String(row.debt_id || '').trim() === debtId; });
+  var delSetId = String(target.settlement_id || '').trim();
+  if (delSetId) {
+    deleteRowsByCondition_('Settlements', function (row) { return String(row.settlement_id || '').trim() === delSetId; });
+  }
+  var delLedId = String(target.fund_ledger_entry_id || ('FLG_MDB_' + debtId)).trim();
+  deleteRowsByCondition_('Club_Fund_Ledger', function (row) { return String(row.entry_id || '').trim() === delLedId; });
+
+  return { deletedDebtId: debtId, debts: computeDebtsData() };
+}
+
+function syncMonthlyBillTotalsFromDuesGas_(targetMonth, now) {
+  var allDues = getSheetObjects_('Monthly_Dues').filter(function (d) {
+    return String(d.month || '').trim() === targetMonth;
+  });
+  var billedTotal = 0;
+  for (var i = 0; i < allDues.length; i++) billedTotal += Math.max(0, toInt_(allDues[i].amount, 0));
+  var billData = getMonthlyBillData(targetMonth);
+  updateRowsByCondition_(
+    'Monthly_Bills',
+    function (row) { return String(row.month || '').trim() === targetMonth; },
+    function (row) {
+      row.member_count = allDues.length;
+      row.billed_total = billedTotal;
+      var parsedDetail = parseJsonSafe_(row.bill_detail, {});
+      var hasOverride = parsedDetail && parsedDetail.carryOutOverride !== undefined && parsedDetail.carryOutOverride !== null;
+      if (!hasOverride) {
+        row.carry_out = billData.bill.carry_in + billedTotal + billData.bill.guest_income +
+          (billData.bill.club_fund_shuttle_income || 0) + (billData.bill.fund_transactions_net || 0) -
+          billData.bill.actual_cost - (billData.bill.refund_credits_total || 0) - (billData.bill.paid_from_fund_contribs_total || 0);
+      }
+      row.updated_at = now;
+      return row;
+    }
+  );
+}
+
+function updateMonthlyDueRecord(payload, editorEmail) {
+  var p = payload || {};
+  var dueId = String(p.dueId || '').trim();
+  if (!dueId) throw createAppError_('BAD_REQUEST', 'Thiếu dueId.');
+  var now = nowIso_();
+  var targetMonth = '';
+  var nextAmt = Math.max(0, toInt_(p.amount, 0));
+  var count = updateRowsByCondition_(
+    'Monthly_Dues',
+    function (row) { return String(row.due_id || '').trim() === dueId; },
+    function (row) {
+      targetMonth = String(row.month || '').trim();
+      var prevBase = Math.max(0, toInt_(row.base_amount, toInt_(row.amount, 0)));
+      var nextBase = nextAmt > prevBase ? nextAmt : prevBase;
+      row.amount = nextAmt;
+      row.base_amount = nextBase;
+      row.credit_amount = Math.max(0, nextBase - nextAmt);
+      if (p.creditNote !== undefined) row.credit_note = String(p.creditNote || '').trim();
+      if (p.issuedAt && /^\d{4}-\d{2}-\d{2}$/.test(String(p.issuedAt).trim())) {
+        row.issued_at = String(p.issuedAt).trim();
+      }
+      var rawPaidAt = String(p.paidAt || '').trim();
+      var normalizedPaidAt = /^\d{4}-\d{2}-\d{2}$/.test(rawPaidAt) ? (rawPaidAt + 'T12:00:00+07:00') : rawPaidAt;
+      if (p.isPaid !== undefined) {
+        var np = toBoolean_(p.isPaid);
+        row.is_paid = np;
+        row.paid_at = np ? (normalizedPaidAt || row.paid_at || now) : '';
+        row.confirmed_by = np ? (row.confirmed_by || editorEmail) : '';
+      } else if (toBoolean_(row.is_paid) && normalizedPaidAt) {
+        row.paid_at = normalizedPaidAt;
+      }
+      return row;
+    }
+  );
+  if (count === 0) throw createAppError_('NOT_FOUND', 'Không tìm thấy khoản thu ' + dueId);
+  syncMonthlyBillTotalsFromDuesGas_(targetMonth, now);
+  return { monthlyBill: getMonthlyBillData(targetMonth), debts: computeDebtsData() };
+}
+
+function deleteMonthlyDueRecord(payload) {
+  var p = payload || {};
+  var dueId = String(p.dueId || '').trim();
+  if (!dueId) throw createAppError_('BAD_REQUEST', 'Thiếu dueId.');
+  var rows = getSheetObjects_('Monthly_Dues');
+  var target = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].due_id || '').trim() === dueId) { target = rows[i]; break; }
+  }
+  if (!target) throw createAppError_('NOT_FOUND', 'Không tìm thấy khoản thu ' + dueId);
+  var targetMonth = String(target.month || '').trim();
+  deleteRowsByCondition_('Monthly_Dues', function (row) { return String(row.due_id || '').trim() === dueId; });
+  syncMonthlyBillTotalsFromDuesGas_(targetMonth, nowIso_());
+  return { deletedDueId: dueId, monthlyBill: getMonthlyBillData(targetMonth), debts: computeDebtsData() };
+}
+
+function updateAttendanceDebtRecord(payload) {
+  var p = payload || {};
+  var attId = String(p.attendanceId || '').trim();
+  if (!attId) throw createAppError_('BAD_REQUEST', 'Thiếu attendanceId.');
+  var rows = getSheetObjects_('Attendance');
+  var target = null;
+  for (var i = 0; i < rows.length; i++) {
+    if (String(rows[i].attendance_id || '').trim() === attId) { target = rows[i]; break; }
+  }
+  if (!target) throw createAppError_('NOT_FOUND', 'Không tìm thấy dòng công nợ ' + attId);
+  if (String(target.settlement_id || '').trim()) {
+    throw createAppError_('BAD_REQUEST', 'Khoản này đã gắn giao dịch thanh toán, hãy hoàn tác trước.');
+  }
+
+  var now = nowIso_();
+  var sType = String(target.session_type || '').toUpperCase();
+  var oldNet = toInt_(target.net_amount, 0);
+  var nextNet = oldNet;
+  var updatedAtt = null;
+
+  updateRowsByCondition_(
+    'Attendance',
+    function (row) { return String(row.attendance_id || '').trim() === attId; },
+    function (row) {
+      if (p.sessionDate && /^\d{4}-\d{2}-\d{2}$/.test(String(p.sessionDate).trim())) {
+        row.session_date = String(p.sessionDate).trim();
+      }
+      if (p.creditorId !== undefined) row.creditor_id = String(p.creditorId || '').trim();
+      if (p.note !== undefined) row.note = String(p.note || '').trim();
+
+      if (sType === 'BADMINTON') {
+        var nf = p.feeAmount !== undefined ? Math.max(0, toInt_(p.feeAmount, 0)) : toInt_(row.fee_amount, 0);
+        row.fee_amount = nf;
+        row.is_paid = nf === 0;
+        row.net_amount = nf === 0 ? 0 : nf;
+        row.paid_at = nf === 0 ? (row.paid_at || now) : '';
+      } else {
+        var nFee = p.feeAmount !== undefined ? Math.max(0, toInt_(p.feeAmount, 0)) : toInt_(row.fee_amount, 0);
+        var nCon = p.contributedAmount !== undefined ? Math.max(0, toInt_(p.contributedAmount, 0)) : toInt_(row.contributed_amount, 0);
+        nextNet = p.netAmount !== undefined ? toInt_(p.netAmount, 0) : (nFee - nCon);
+        row.fee_amount = nFee;
+        row.contributed_amount = nCon;
+        row.net_amount = nextNet;
+        row.is_paid = nextNet === 0;
+        row.paid_at = nextNet === 0 ? (row.paid_at || now) : '';
+      }
+      updatedAtt = row;
+      return row;
+    }
+  );
+
+  var delta = nextNet - oldNet;
+  if (sType === 'DRINKING' && p.autoBalanceCreditor && delta !== 0) {
+    var sId = String(target.session_id || '').trim();
+    var prefCred = String(p.creditorId !== undefined ? p.creditorId : (target.creditor_id || '')).trim();
+    var counterId = '';
+    var sessAtts = getSheetObjects_('Attendance').filter(function (a) {
+      return String(a.session_id || '').trim() === sId &&
+        String(a.attendance_id || '').trim() !== attId &&
+        !String(a.settlement_id || '').trim();
+    });
+    sessAtts.sort(function (a, b) {
+      var ap = String(a.member_id || '') === prefCred ? 0 : 1;
+      var bp = String(b.member_id || '') === prefCred ? 0 : 1;
+      if (ap !== bp) return ap - bp;
+      return toInt_(a.net_amount, 0) - toInt_(b.net_amount, 0);
+    });
+    if (sessAtts.length > 0) counterId = String(sessAtts[0].attendance_id || '').trim();
+    if (counterId) {
+      updateRowsByCondition_(
+        'Attendance',
+        function (row) { return String(row.attendance_id || '').trim() === counterId; },
+        function (row) {
+          var cn = toInt_(row.net_amount, 0) - delta;
+          row.net_amount = cn;
+          row.contributed_amount = Math.max(0, toInt_(row.fee_amount, 0) - cn);
+          row.is_paid = cn === 0;
+          row.paid_at = cn === 0 ? (row.paid_at || now) : '';
+          return row;
+        }
+      );
+    }
+  }
+
+  return { attendance: updatedAtt, debts: computeDebtsData() };
 }

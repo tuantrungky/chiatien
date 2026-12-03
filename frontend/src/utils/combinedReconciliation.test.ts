@@ -642,4 +642,107 @@ describe('combinedReconciliation', () => {
     expect(res.summary.totalCol2ClubShuttle).toBe(75000);
     expect(res.summary.netClubFundInflow).toBe(75000);
   });
+
+  it('tổng hợp Cột 4 Quỹ khác / Nợ tùy chỉnh vào netTotal và extractAvailableReconciliationMonths', () => {
+    const debtsWithManual: SeparatedDebtsData = {
+      treasurerMemberId: 'MEM_T',
+      badminton: {
+        treasurerMemberId: 'MEM_T',
+        treasurerBank: null,
+        monthlyDues: [],
+        guestDues: [],
+        adhocDues: [],
+        totalMonthlyUnpaid: 0,
+        totalGuestUnpaid: 0,
+        totalAdhocUnpaid: 0,
+        totalOutstanding: 0,
+      },
+      drinking: {
+        netBalances: [],
+        simplifiedTransfers: [],
+        unpaidAttendances: [],
+        recentSettlements: [],
+        unreconciledSettlements: [],
+        totalOutstanding: 0,
+      },
+      manual: {
+        items: [
+          {
+            debt_id: 'MDB_1',
+            date: '2026-10-15',
+            member_id: 'MEM_HA',
+            member_name: 'Hà',
+            title: 'Dư nợ Excel T10',
+            target_type: 'CLUB_FUND',
+            fund_id: 'OPERATING_FUND',
+            creditor_id: 'MEM_T',
+            creditor_name: 'Thảo',
+            direction: 'DEBTOR_OWES',
+            amount: 80000,
+            is_paid: false,
+            paid_at: '',
+            settlement_id: '',
+            fund_ledger_entry_id: '',
+            note: '',
+            created_by: 'admin@test.com',
+            created_at: '',
+            updated_at: '',
+            creditorBank: null,
+            memberBank: null,
+            transferContent: 'MDB1',
+            vietQrUrl: null,
+          },
+          {
+            debt_id: 'MDB_2',
+            date: '2026-10-20',
+            member_id: 'MEM_VU',
+            member_name: 'Vũ',
+            title: 'Hoàn cọc quỹ',
+            target_type: 'CLUB_FUND',
+            fund_id: 'DEPOSIT_FUND',
+            creditor_id: 'MEM_T',
+            creditor_name: 'Thảo',
+            direction: 'CREDITOR_OWES',
+            amount: 30000,
+            is_paid: false,
+            paid_at: '',
+            settlement_id: '',
+            fund_ledger_entry_id: '',
+            note: '',
+            created_by: 'admin@test.com',
+            created_at: '',
+            updated_at: '',
+            creditorBank: null,
+            memberBank: null,
+            transferContent: 'MDB2',
+            vietQrUrl: null,
+          },
+        ],
+        totalMemberOwes: 80000,
+        totalFundRefunds: 30000,
+        totalClubFundOutstanding: 50000,
+        recentSettlements: [],
+      },
+    };
+
+    const months = extractAvailableReconciliationMonths(debtsWithManual);
+    expect(months).toContain('2026-10');
+
+    // Gộp cặp đôi Vũ + Hà -> 80k - 30k = +50k phải chuyển cho Thủ quỹ
+    const res = buildCombinedReconciliation({
+      debts: debtsWithManual,
+      members,
+      sessions: [],
+      treasurerMemberId: 'MEM_T',
+      filterMonth: '2026-10',
+      groupByCouple: true,
+    });
+
+    expect(res.summary.hasManualDebts).toBe(true);
+    expect(res.summary.totalCol4ClubFund).toBe(50000);
+    const coupleRow = res.rows.find((r) => r.payerMemberId === 'MEM_VU')!;
+    expect(coupleRow.col4Manual).toBe(50000);
+    expect(coupleRow.netTotal).toBe(50000);
+    expect(coupleRow.manualDebts).toHaveLength(2);
+  });
 });

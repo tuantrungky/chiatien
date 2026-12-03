@@ -11,7 +11,11 @@ import type {
   BadmintonDuesData,
   BadmintonGuestDueItem,
   BadmintonMonthlyDueItem,
+  BankInfo,
   DebtBreakdownSession,
+  ManualDebt,
+  ManualDebtItem,
+  ManualDebtsData,
   Member,
   MonthlyDue,
   NetBalanceItem,
@@ -651,5 +655,122 @@ export function buildBadmintonDues(params: {
     totalGuestUnpaid,
     totalAdhocUnpaid,
     totalOutstanding: totalMonthlyUnpaid + totalGuestUnpaid + totalAdhocUnpaid,
+  };
+}
+
+function toMemberBankInfo(member: Member | undefined): BankInfo | null {
+  if (!member || !member.bank_bin || !member.account_no) return null;
+  return {
+    bankBin: member.bank_bin,
+    bankName: member.bank_name,
+    accountNo: member.account_no,
+    accountName: member.account_name || member.name,
+  };
+}
+
+/**
+ * Tổng hợp các khoản nợ tùy chỉnh / quỹ khác chưa thanh toán (dùng để đối chiếu khớp Excel).
+ */
+export function buildManualDebts(params: {
+  manualDebts: ManualDebt[];
+  members: Member[];
+  treasurerMemberId: string;
+  transferPrefix?: string;
+  vietqrTemplate?: string;
+}): ManualDebtsData {
+  const {
+    manualDebts,
+    members,
+    treasurerMemberId,
+    transferPrefix = 'CLN',
+    vietqrTemplate = 'compact2',
+  } = params;
+
+  const membersMap = new Map<string, Member>();
+  for (const m of members) membersMap.set(m.member_id, m);
+  const treasurer = membersMap.get(treasurerMemberId);
+
+  const items: ManualDebtItem[] = [];
+  let totalMemberOwes = 0;
+  let totalFundRefunds = 0;
+  let totalClubFundOutstanding = 0;
+
+  const unpaid = (manualDebts || [])
+    .filter((d) => !d.is_paid && Math.round(Number(d.amount) || 0) > 0)
+    .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.created_at || '').localeCompare(a.created_at || ''));
+
+  const toManualItem = (d: ManualDebt): ManualDebtItem => {
+    const amount = Math.round(Number(d.amount) || 0);
+    const member = membersMap.get(d.member_id);
+    const memberName = member?.name || d.member_name || d.member_id;
+    const resolvedCreditorId =
+      d.target_type === 'CLUB_FUND'
+        ? String(d.creditor_id || treasurerMemberId || '').trim()
+        : String(d.creditor_id || '').trim();
+    const creditor = membersMap.get(resolvedCreditorId) || (d.target_type === 'CLUB_FUND' ? treasurer : undefined);
+    const creditorName = creditor?.name || d.creditor_name || (d.target_type === 'CLUB_FUND' ? 'Thủ quỹ' : resolvedCreditorId);
+
+    const creditorBank = toMemberBankInfo(creditor);
+    const memberBank = toMemberBankInfo(member);
+
+    const isRefund = d.target_type === 'CLUB_FUND' && d.direction === 'CREDITOR_OWES';
+    const transferFrom = isRefund ? creditorName : memberName;
+    const transferTo = isRefund ? memberName : creditorName;
+    const transferContent = buildTransferContent(
+      transferPrefix,
+      transferFrom,
+      `${transferTo} ${d.title || 'cong no'}`
+    );
+    const qrTargetBank = isRefund ? memberBank : creditorBank;
+    const vietQrUrl =
+      !d.is_paid && qrTargetBank
+        ? buildVietQrUrl({
+            bankBin: qrTargetBank.bankBin,
+            accountNo: qrTargetBank.accountNo,
+            accountName: qrTargetBank.accountName,
+            amount,
+            addInfo: transferContent,
+            template: vietqrTemplate,
+          })
+        : null;
+
+    return {
+      ...d,
+      amount,
+      creditor_id: resolvedCreditorId,
+      member_name: memberName,
+      creditor_name: creditorName,
+      creditorBank,
+      memberBank,
+      transferContent,
+      vietQrUrl,
+    };
+  };
+
+  for (const d of unpaid) {
+    const item = toManualItem(d);
+    const isRefund = d.target_type === 'CLUB_FUND' && d.direction === 'CREDITOR_OWES';
+    if (isRefund) {
+      totalFundRefunds += item.amount;
+    } else {
+      totalMemberOwes += item.amount;
+      if (d.target_type === 'CLUB_FUND') {
+        totalClubFundOutstanding += item.amount;
+      }
+    }
+    items.push(item);
+  }
+
+  const paidItems: ManualDebtItem[] = (manualDebts || [])
+    .filter((d) => d.is_paid && Math.round(Number(d.amount) || 0) > 0)
+    .sort((a, b) => (b.paid_at || b.date || '').localeCompare(a.paid_at || a.date || ''))
+    .map(toManualItem);
+
+  return {
+    items,
+    paidItems,
+    totalMemberOwes,
+    totalFundRefunds,
+    totalClubFundOutstanding,
   };
 }

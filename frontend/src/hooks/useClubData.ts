@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { fetchAllData, subscribeClubChanges } from '../services/api';
+import { fetchAllData, fetchScheduleBundle, subscribeClubChanges } from '../services/api';
 import { getActiveProviderMode, subscribeProviderMode } from '../services/providerRegistry';
 import type {
   AllDataResponse,
@@ -8,6 +8,7 @@ import type {
   GuestStatsData,
   MonthlyBillData,
   PeriodType,
+  ScheduleBundleData,
   ScheduleData,
   SeparatedDebtsData,
   Session,
@@ -24,13 +25,18 @@ interface SwrCachePayload {
   lastUpdatedAt: number;
 }
 
+export type ClubDataAccessScope = 'FULL' | 'CALENDAR_EDITOR' | 'SCHEDULE_ONLY';
+
 function getCacheKey(
   providerMode: string,
   periodType: PeriodType,
   refDate: string,
-  activeMonth: string
+  activeMonth: string,
+  scope: ClubDataAccessScope
 ): string {
-  return `${SWR_PREFIX}_${providerMode}_${activeMonth}_${periodType}_${refDate}`;
+  return scope !== 'FULL'
+    ? `${SWR_PREFIX}_${scope}_${providerMode}_${activeMonth}`
+    : `${SWR_PREFIX}_${providerMode}_${activeMonth}_${periodType}_${refDate}`;
 }
 
 function readSwrCache(key: string): SwrCachePayload | null {
@@ -75,7 +81,13 @@ export interface UseClubDataResult {
   refreshAll: () => Promise<boolean>;
 }
 
-export function useClubData(enabled = true): UseClubDataResult {
+export function useClubData(
+  enabled = true,
+  options?: { scheduleOnly?: boolean; accessScope?: ClubDataAccessScope }
+): UseClubDataResult {
+  const accessScope: ClubDataAccessScope =
+    options?.accessScope || (options?.scheduleOnly ? 'SCHEDULE_ONLY' : 'FULL');
+  const isFullAccess = accessScope === 'FULL';
   const [providerMode, setProviderMode] = useState(() => getActiveProviderMode());
   const [periodType, setPeriodType] = useState<PeriodType>('MONTH');
   const [refDate, setRefDate] = useState<string>(() => getTodayDateStr());
@@ -88,7 +100,8 @@ export function useClubData(enabled = true): UseClubDataResult {
             getActiveProviderMode(),
             'MONTH',
             getTodayDateStr(),
-            getTodayDateStr().slice(0, 7)
+            getTodayDateStr().slice(0, 7),
+            accessScope
           )
         )
       : null
@@ -97,6 +110,7 @@ export function useClubData(enabled = true): UseClubDataResult {
   const [allData, setAllData] = useState<AllDataResponse | null>(
     () => (enabled ? initialCache.current?.data ?? null : null)
   );
+  const [scheduleBundle, setScheduleBundle] = useState<ScheduleBundleData | null>(null);
   const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(
     () => (enabled ? initialCache.current?.lastUpdatedAt ?? null : null)
   );
@@ -114,14 +128,15 @@ export function useClubData(enabled = true): UseClubDataResult {
     async (showSkeleton: boolean): Promise<boolean> => {
       if (!enabled) {
         setAllData(null);
+        setScheduleBundle(null);
         setLastUpdatedAt(null);
         setLoading(false);
         setRefreshing(false);
         setError(null);
         return false;
       }
-      const cacheKey = getCacheKey(providerMode, periodType, refDate, activeMonth);
-      const cached = readSwrCache(cacheKey);
+      const cacheKey = getCacheKey(providerMode, periodType, refDate, activeMonth, accessScope);
+      const cached = !isFullAccess ? null : readSwrCache(cacheKey);
       if (cached && showSkeleton) {
         setAllData(cached.data);
         setLastUpdatedAt(cached.lastUpdatedAt);
@@ -135,12 +150,27 @@ export function useClubData(enabled = true): UseClubDataResult {
       setError(null);
 
       try {
+        if (!isFullAccess) {
+          const includeSessions = accessScope === 'CALENDAR_EDITOR';
+          const bundle = wasWriteJustFinished(1500)
+            ? await trackWrite('Đang đồng bộ lại lịch mới nhất...', () =>
+                fetchScheduleBundle(activeMonth, { includeSessions })
+              )
+            : await fetchScheduleBundle(activeMonth, { includeSessions });
+          const now = Date.now();
+          setScheduleBundle(bundle);
+          setAllData(null);
+          setLastUpdatedAt(now);
+          return true;
+        }
+
         const res = wasWriteJustFinished(1500)
           ? await trackWrite('Đang đồng bộ lại dữ liệu mới nhất...', () =>
               fetchAllData(periodType, refDate, activeMonth)
             )
           : await fetchAllData(periodType, refDate, activeMonth);
         const now = Date.now();
+        setScheduleBundle(null);
         setAllData(res);
         setLastUpdatedAt(now);
         writeSwrCache(cacheKey, { data: res, lastUpdatedAt: now });
@@ -154,20 +184,21 @@ export function useClubData(enabled = true): UseClubDataResult {
         setRefreshing(false);
       }
     },
-    [enabled, providerMode, periodType, refDate, activeMonth]
+    [enabled, providerMode, periodType, refDate, activeMonth, accessScope, isFullAccess]
   );
 
   useEffect(() => {
     if (!enabled) {
       setAllData(null);
+      setScheduleBundle(null);
       setLastUpdatedAt(null);
       setLoading(false);
       setRefreshing(false);
       setError(null);
       return;
     }
-    void loadAll(allData === null);
-  }, [enabled, loadAll]); // eslint-disable-line react-hooks/exhaustive-deps
+    void loadAll(!isFullAccess ? scheduleBundle === null : allData === null);
+  }, [enabled, isFullAccess, loadAll]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Real-time sync qua _meta/sync_state khi đang dùng Firebase
   useEffect(() => {
@@ -216,14 +247,21 @@ export function useClubData(enabled = true): UseClubDataResult {
     setRefDate,
     activeMonth,
     setActiveMonth,
-    bootstrap: allData?.bootstrap ?? null,
-    dashboard: allData?.dashboard ?? null,
-    sessions: allData?.sessions ?? [],
-    debts: allData?.debts ?? null,
-    schedule: allData?.schedule ?? null,
-    monthlyBill: allData?.monthlyBill ?? null,
-    guestStats: allData?.guestStats ?? null,
-    simplifiedDrinkingDebts,
+    bootstrap: !isFullAccess ? scheduleBundle?.bootstrap ?? null : allData?.bootstrap ?? null,
+    dashboard: !isFullAccess ? null : allData?.dashboard ?? null,
+    sessions:
+      accessScope === 'CALENDAR_EDITOR'
+        ? scheduleBundle?.sessions ?? []
+        : accessScope === 'SCHEDULE_ONLY'
+        ? []
+        : allData?.sessions ?? [],
+    debts: !isFullAccess ? null : allData?.debts ?? null,
+    schedule: !isFullAccess ? scheduleBundle?.schedule ?? null : allData?.schedule ?? null,
+    monthlyBill: !isFullAccess ? null : allData?.monthlyBill ?? null,
+    guestStats: !isFullAccess ? null : allData?.guestStats ?? null,
+    simplifiedDrinkingDebts: !isFullAccess
+      ? { netBalances: [], transfers: [], totalOutstanding: 0, imbalanceAmount: 0 }
+      : simplifiedDrinkingDebts,
     refreshAll,
   };
 }

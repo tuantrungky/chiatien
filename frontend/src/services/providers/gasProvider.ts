@@ -1,5 +1,6 @@
 import type {
   AllDataResponse,
+  Attendance,
   BootstrapData,
   CloseMonthPayload,
   ConfirmPaymentPayload,
@@ -11,7 +12,9 @@ import type {
   GuestStatsData,
   IssueMonthlyBillPayload,
   ManageEditorsPayload,
+  ManualDebt,
   MarkDuePaidPayload,
+  MarkManualDebtPaidPayload,
   Member,
   MemberPrivateRecord,
   MonthlyBillData,
@@ -19,16 +22,20 @@ import type {
   PeriodType,
   SaveMonthlyContributionsPayload,
   SaveMonthlyFundTransactionsPayload,
+  ScheduleBundleData,
   ScheduleData,
   SeparatedDebtsData,
   Session,
   SessionDetailData,
   SettingsMap,
   TransferFundsPayload,
+  UpdateAttendanceDebtPayload,
   UpdateMonthlyBillChecklistPayload,
+  UpdateMonthlyDuePayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
+  UpsertManualDebtPayload,
   UpsertMemberPayload,
   VerifyEditorResponse,
 } from '../../types';
@@ -169,6 +176,25 @@ export const gasProvider: DataProvider = {
     return gasGet<BootstrapData>('bootstrap');
   },
 
+  async fetchScheduleBundle(
+    month: string,
+    options?: { includeSessions?: boolean }
+  ): Promise<ScheduleBundleData> {
+    if (options?.includeSessions) {
+      const all = await this.fetchAllData('MONTH', `${month}-01`, month);
+      return {
+        bootstrap: all.bootstrap,
+        schedule: all.schedule,
+        sessions: all.sessions,
+      };
+    }
+    const [bootstrap, schedule] = await Promise.all([
+      gasGet<BootstrapData>('bootstrap'),
+      gasGet<ScheduleData>('getSchedule', { month }),
+    ]);
+    return { bootstrap, schedule, sessions: [] };
+  },
+
   fetchSessionDetail(sessionId: string): Promise<SessionDetailData> {
     return gasGet<SessionDetailData>('getSessionDetail', { sessionId });
   },
@@ -230,6 +256,72 @@ export const gasProvider: DataProvider = {
       'undoSettlement',
       idToken,
       { settlementId }
+    );
+  },
+
+  upsertManualDebt(
+    idToken: string,
+    payload: UpsertManualDebtPayload
+  ): Promise<{ debt: ManualDebt; debts: SeparatedDebtsData }> {
+    return gasPost<{ debt: ManualDebt; debts: SeparatedDebtsData }>(
+      'upsertManualDebt',
+      idToken,
+      payload
+    );
+  },
+
+  deleteManualDebt(
+    idToken: string,
+    debtId: string
+  ): Promise<{ deletedDebtId: string; debts: SeparatedDebtsData }> {
+    return gasPost<{ deletedDebtId: string; debts: SeparatedDebtsData }>(
+      'deleteManualDebt',
+      idToken,
+      { debtId }
+    );
+  },
+
+  markManualDebtPaid(
+    idToken: string,
+    payload: MarkManualDebtPaidPayload
+  ): Promise<{ debt: ManualDebt; debts: SeparatedDebtsData }> {
+    return gasPost<{ debt: ManualDebt; debts: SeparatedDebtsData }>(
+      'markManualDebtPaid',
+      idToken,
+      payload
+    );
+  },
+
+  updateMonthlyDue(
+    idToken: string,
+    payload: UpdateMonthlyDuePayload
+  ): Promise<{ monthlyBill: MonthlyBillData; debts: SeparatedDebtsData }> {
+    return gasPost<{ monthlyBill: MonthlyBillData; debts: SeparatedDebtsData }>(
+      'updateMonthlyDue',
+      idToken,
+      payload
+    );
+  },
+
+  deleteMonthlyDue(
+    idToken: string,
+    dueId: string
+  ): Promise<{ deletedDueId: string; monthlyBill: MonthlyBillData; debts: SeparatedDebtsData }> {
+    return gasPost<{
+      deletedDueId: string;
+      monthlyBill: MonthlyBillData;
+      debts: SeparatedDebtsData;
+    }>('deleteMonthlyDue', idToken, { dueId });
+  },
+
+  updateAttendanceDebt(
+    idToken: string,
+    payload: UpdateAttendanceDebtPayload
+  ): Promise<{ attendance: Attendance; debts: SeparatedDebtsData }> {
+    return gasPost<{ attendance: Attendance; debts: SeparatedDebtsData }>(
+      'updateAttendanceDebt',
+      idToken,
+      payload
     );
   },
 

@@ -41,6 +41,9 @@ export function DebtFilterBar({
     { id: 'ADHOC', label: 'Phát sinh', count: categoryCounts.adhoc },
     { id: 'GUEST', label: 'Vãng lai', count: categoryCounts.guest },
     { id: 'DRINKING', label: 'Ăn nhậu', count: categoryCounts.drinking },
+    ...(categoryCounts.manual > 0 || filters.sourceFilter === 'MANUAL'
+      ? [{ id: 'MANUAL' as const, label: 'Quỹ khác / Nợ lẻ', count: categoryCounts.manual }]
+      : []),
   ];
 
   return (

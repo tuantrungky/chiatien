@@ -233,6 +233,7 @@ describe('debtFilters', () => {
       adhoc: 1,
       guest: 1,
       drinking: 1,
+      manual: 0,
     });
     expect(fixedOnly.monthlyDues).toHaveLength(1);
     expect(fixedOnly.guestDues).toHaveLength(1);
@@ -276,5 +277,99 @@ describe('debtFilters', () => {
     });
     expect(res.totalFilteredCount).toBe(2); // 1 adhoc + 1 drinking của Lê Chung
     expect(res.monthlyDues).toHaveLength(0);
+  });
+
+  it('hỗ trợ lọc, đếm & trích xuất người thu/ngày cho khoản nợ tùy chỉnh (MANUAL)', () => {
+    const debtsWithManual: SeparatedDebtsData = {
+      ...debts,
+      manual: {
+        items: [
+          {
+            debt_id: 'MDB_10',
+            date: '2026-11-29',
+            member_id: 'MEM_002',
+            member_name: 'Trần Tuấn',
+            title: 'Dư nợ Excel cũ',
+            target_type: 'CLUB_FUND',
+            fund_id: 'OPERATING_FUND',
+            creditor_id: 'MEM_001',
+            creditor_name: 'Nguyễn Thảo',
+            direction: 'DEBTOR_OWES',
+            amount: 95000,
+            is_paid: false,
+            paid_at: '',
+            settlement_id: '',
+            fund_ledger_entry_id: '',
+            note: '',
+            created_by: '',
+            created_at: '',
+            updated_at: '',
+            creditorBank: null,
+            memberBank: null,
+            transferContent: 'MDB10',
+            vietQrUrl: null,
+          },
+          {
+            debt_id: 'MDB_11',
+            date: '2026-11-30',
+            member_id: 'MEM_003',
+            member_name: 'Lê Chung',
+            title: 'Hoàn tiền cọc',
+            target_type: 'CLUB_FUND',
+            fund_id: 'DEPOSIT_FUND',
+            creditor_id: 'MEM_001',
+            creditor_name: 'Nguyễn Thảo',
+            direction: 'CREDITOR_OWES',
+            amount: 40000,
+            is_paid: false,
+            paid_at: '',
+            settlement_id: '',
+            fund_ledger_entry_id: '',
+            note: '',
+            created_by: '',
+            created_at: '',
+            updated_at: '',
+            creditorBank: null,
+            memberBank: null,
+            transferContent: 'MDB11',
+            vietQrUrl: null,
+          },
+        ],
+        totalMemberOwes: 95000,
+        totalFundRefunds: 40000,
+        totalClubFundOutstanding: 55000,
+        recentSettlements: [],
+      },
+    };
+
+    const collectors = extractCollectorOptions(debtsWithManual, drinkingDebts, members[0]);
+    expect(collectors.some((c) => c.id === 'MEM_001')).toBe(true);
+    const dates = extractDateOptions(debtsWithManual, drinkingDebts);
+    expect(dates.some((d) => d.value === '2026-11-29')).toBe(true);
+
+    const manualOnly = filterDebts({
+      debts: debtsWithManual,
+      simplifiedDrinkingDebts: drinkingDebts,
+      members,
+      treasurer: members[0],
+      filters: { ...DEFAULT_DEBT_FILTER, sourceFilter: 'MANUAL' },
+    });
+    expect(manualOnly.categoryCounts.manual).toBe(2);
+    expect(manualOnly.showManualSection).toBe(true);
+    expect(manualOnly.showBadmintonSection).toBe(false);
+    expect(manualOnly.manualDebts).toHaveLength(2);
+    expect(manualOnly.filteredManualTotal).toBe(95000); // chỉ cộng khoản thành viên nợ (95k), không trừ khoản quỹ hoàn lại (40k)
+
+    const bySearch = filterDebts({
+      debts: debtsWithManual,
+      simplifiedDrinkingDebts: drinkingDebts,
+      members,
+      treasurer: members[0],
+      onlyMine: true,
+      myMemberId: 'MEM_002',
+      filters: { ...DEFAULT_DEBT_FILTER, searchName: 'excel' },
+    });
+    expect(bySearch.manualDebts).toHaveLength(1);
+    expect(bySearch.manualDebts[0].debt_id).toBe('MDB_10');
   });
 });

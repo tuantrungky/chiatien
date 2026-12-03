@@ -55,7 +55,8 @@ function pathToTab(pathname: string): ActiveTab {
 }
 
 export default function App() {
-  const { isEditor, isLoggedIn, isClubMember, authReady } = useAuth();
+  const { isAdmin, isEditor, isLoggedIn, isClubMember, authReady } = useAuth();
+  const canManageCalendar = isAdmin || isEditor;
   const canAccessClubData = isMockMode() || (isLoggedIn && isClubMember);
   const toast = useToast();
   const location = useLocation();
@@ -91,15 +92,19 @@ export default function App() {
     guestStats,
     simplifiedDrinkingDebts,
     refreshAll,
-  } = useClubData(canAccessClubData);
+  } = useClubData(canAccessClubData, {
+    accessScope: isAdmin ? 'FULL' : isEditor ? 'CALENDAR_EDITOR' : 'SCHEDULE_ONLY',
+  });
 
   useEffect(() => {
-    if (!isEditor && (activeTab === 'create' || activeTab === 'settings')) {
-      navigate('/', { replace: true });
+    const allowedWhenNotAdmin =
+      activeTab === 'calendar' || (canManageCalendar && activeTab === 'create');
+    if (!isAdmin && !allowedWhenNotAdmin) {
+      navigate('/calendar', { replace: true });
       setEditingSession(null);
       setPrefillPlan(null);
     }
-  }, [isEditor, activeTab, navigate]);
+  }, [isAdmin, canManageCalendar, activeTab, navigate]);
 
   const treasurer = useMemo(
     () =>
@@ -139,7 +144,7 @@ export default function App() {
     `/debts?tab=sessions&sessionId=${encodeURIComponent(session.session_id)}`;
 
   const handleEditSession = (session: Session) => {
-    if (!isEditor) return;
+    if (!canManageCalendar) return;
     captureReturnPath();
     setPrefillPlan(null);
     setEditingSession(session);
@@ -147,7 +152,7 @@ export default function App() {
   };
 
   const handleCheckInPlan = (plan: ScheduleDay) => {
-    if (!isEditor) return;
+    if (!canManageCalendar) return;
     captureReturnPath();
     setEditingSession(null);
     setPrefillPlan(plan);
@@ -161,7 +166,7 @@ export default function App() {
     type: SessionType,
     options?: { date?: string; isAdhoc?: boolean }
   ) => {
-    if (!isEditor) return;
+    if (!canManageCalendar) return;
     captureReturnPath();
     setEditingSession(null);
     setPrefillPlan(null);
@@ -181,6 +186,7 @@ export default function App() {
     (debts?.badminton.monthlyDues.length ?? 0) +
     (debts?.badminton.guestDues.length ?? 0) +
     (debts?.badminton.adhocDues?.length ?? 0) +
+    (debts?.manual?.items.length ?? 0) +
     simplifiedDrinkingDebts.transfers.length;
 
   if (!isMockMode() && (!authReady || !canAccessClubData)) {
@@ -197,7 +203,7 @@ export default function App() {
       refreshing={refreshing}
       lastUpdatedAt={lastUpdatedAt}
       onRefresh={() => void handleManualRefresh()}
-      onOpenExport={() => setExportOpen(true)}
+      onOpenExport={isAdmin ? () => setExportOpen(true) : undefined}
       outstandingCount={outstandingCount}
     >
       {error && (
@@ -218,34 +224,38 @@ export default function App() {
             <Route
               path="/"
               element={
-                <DashboardPage
-                  periodType={periodType}
-                  refDate={refDate}
-                  onChangePeriodType={setPeriodType}
-                  onChangeRefDate={setRefDate}
-                  bootstrap={bootstrap}
-                  dashboard={dashboard}
-                  sessions={sessions}
-                  debts={debts}
-                  schedule={schedule}
-                  monthlyBill={monthlyBill}
-                  simplifiedDrinkingDebts={simplifiedDrinkingDebts}
-                  onOpenQr={setQrModalData}
-                  onGoToDebts={() => navigate('/debts')}
-                  onGoToSessions={(type) =>
-                    navigate(
-                      type && type !== 'ALL' ? `/debts?tab=sessions&type=${type}` : '/debts?tab=sessions'
-                    )
-                  }
-                  onGoToCalendar={() => navigate('/calendar')}
-                  onGoToMonthly={() => navigate('/monthly')}
-                  onCheckInPlan={handleCheckInPlan}
-                  onCreateSession={handleCreateNewSession}
-                  onEditSession={handleEditSession}
-                  onRefreshAll={refreshAll}
-                  onGoToSessionDebts={(session) => navigate(buildSessionDebtsUrl(session))}
-                  onGoToSessionDetail={(session) => navigate(buildSessionDetailUrl(session))}
-                />
+                isAdmin ? (
+                  <DashboardPage
+                    periodType={periodType}
+                    refDate={refDate}
+                    onChangePeriodType={setPeriodType}
+                    onChangeRefDate={setRefDate}
+                    bootstrap={bootstrap}
+                    dashboard={dashboard}
+                    sessions={sessions}
+                    debts={debts}
+                    schedule={schedule}
+                    monthlyBill={monthlyBill}
+                    simplifiedDrinkingDebts={simplifiedDrinkingDebts}
+                    onOpenQr={setQrModalData}
+                    onGoToDebts={() => navigate('/debts')}
+                    onGoToSessions={(type) =>
+                      navigate(
+                        type && type !== 'ALL' ? `/debts?tab=sessions&type=${type}` : '/debts?tab=sessions'
+                      )
+                    }
+                    onGoToCalendar={() => navigate('/calendar')}
+                    onGoToMonthly={() => navigate('/monthly')}
+                    onCheckInPlan={handleCheckInPlan}
+                    onCreateSession={handleCreateNewSession}
+                    onEditSession={handleEditSession}
+                    onRefreshAll={refreshAll}
+                    onGoToSessionDebts={(session) => navigate(buildSessionDebtsUrl(session))}
+                    onGoToSessionDetail={(session) => navigate(buildSessionDetailUrl(session))}
+                  />
+                ) : (
+                  <Navigate to="/calendar" replace />
+                )
               }
             />
 
@@ -279,41 +289,49 @@ export default function App() {
             <Route
               path="/debts"
               element={
-                <DebtsAndSessionsPage
-                  bootstrap={bootstrap}
-                  debts={debts}
-                  simplifiedDrinkingDebts={simplifiedDrinkingDebts}
-                  sessions={sessions}
-                  onOpenQr={setQrModalData}
-                  onRefreshAll={refreshAll}
-                  onEditSession={handleEditSession}
-                  onCreateNewSession={(t) => handleCreateNewSession(t)}
-                  onOpenExport={() => setExportOpen(true)}
-                />
+                isAdmin ? (
+                  <DebtsAndSessionsPage
+                    bootstrap={bootstrap}
+                    debts={debts}
+                    simplifiedDrinkingDebts={simplifiedDrinkingDebts}
+                    sessions={sessions}
+                    onOpenQr={setQrModalData}
+                    onRefreshAll={refreshAll}
+                    onEditSession={handleEditSession}
+                    onCreateNewSession={(t) => handleCreateNewSession(t)}
+                    onOpenExport={() => setExportOpen(true)}
+                  />
+                ) : (
+                  <Navigate to="/calendar" replace />
+                )
               }
             />
 
             <Route
               path="/monthly"
               element={
-                <MonthlyBadmintonPage
-                  bootstrap={bootstrap}
-                  monthlyBill={monthlyBill}
-                  guestStats={guestStats}
-                  sessions={sessions}
-                  activeMonth={activeMonth}
-                  onChangeMonth={setActiveMonth}
-                  onOpenQr={setQrModalData}
-                  onRefreshAll={refreshAll}
-                  onOpenExport={() => setExportOpen(true)}
-                />
+                isAdmin ? (
+                  <MonthlyBadmintonPage
+                    bootstrap={bootstrap}
+                    monthlyBill={monthlyBill}
+                    guestStats={guestStats}
+                    sessions={sessions}
+                    activeMonth={activeMonth}
+                    onChangeMonth={setActiveMonth}
+                    onOpenQr={setQrModalData}
+                    onRefreshAll={refreshAll}
+                    onOpenExport={() => setExportOpen(true)}
+                  />
+                ) : (
+                  <Navigate to="/calendar" replace />
+                )
               }
             />
 
             <Route
               path="/create"
               element={
-                isEditor && bootstrap ? (
+                canManageCalendar && bootstrap ? (
                   <CreateSessionPage
                     key={
                       editingSession?.session_id ||
@@ -331,7 +349,8 @@ export default function App() {
                     initialDate={createInitialDate}
                     initialAdhoc={createInitialAdhoc}
                     onCancelEdit={() => {
-                      const target = createReturnPath && !createReturnPath.startsWith('/create') ? createReturnPath : '/';
+                      const fallback = isAdmin ? '/' : '/calendar';
+                      const target = createReturnPath && !createReturnPath.startsWith('/create') ? createReturnPath : fallback;
                       setEditingSession(null);
                       setPrefillPlan(null);
                       setCreateInitialAdhoc(false);
@@ -339,35 +358,43 @@ export default function App() {
                     }}
                     onSaved={async (saved) => {
                       await refreshAll();
-                      const target = createReturnPath && !createReturnPath.startsWith('/create') ? createReturnPath : '/';
+                      const fallback = isAdmin ? '/' : '/calendar';
+                      const target = createReturnPath && !createReturnPath.startsWith('/create') ? createReturnPath : fallback;
                       setEditingSession(null);
                       setPrefillPlan(null);
                       setCreateInitialAdhoc(false);
                       navigate(target);
                       if (!saved.isEdit && saved.hasUnpaidDebts) {
-                        toast.success(`Đã lưu buổi "${saved.session.title}"`, {
-                          action: {
-                            label: 'Xem công nợ →',
-                            onClick: () => navigate(buildSessionDebtsUrl(saved.session)),
-                          },
-                        });
+                        toast.success(
+                          `Đã lưu buổi "${saved.session.title}"`,
+                          isAdmin
+                            ? {
+                                action: {
+                                  label: 'Xem công nợ →',
+                                  onClick: () => navigate(buildSessionDebtsUrl(saved.session)),
+                                },
+                              }
+                            : undefined
+                        );
                       } else {
                         toast.success(
                           saved.isEdit
                             ? `Đã cập nhật "${saved.session.title}"`
                             : `Đã lưu buổi "${saved.session.title}"`,
-                          {
-                            action: {
-                              label: 'Xem chi tiết →',
-                              onClick: () => navigate(buildSessionDetailUrl(saved.session)),
-                            },
-                          }
+                          isAdmin
+                            ? {
+                                action: {
+                                  label: 'Xem chi tiết →',
+                                  onClick: () => navigate(buildSessionDetailUrl(saved.session)),
+                                },
+                              }
+                            : undefined
                         );
                       }
                     }}
                   />
                 ) : (
-                  <Navigate to="/" replace />
+                  <Navigate to={isAdmin ? '/' : '/calendar'} replace />
                 )
               }
             />
@@ -375,19 +402,19 @@ export default function App() {
             <Route
               path="/settings"
               element={
-                isEditor && bootstrap ? (
+                isAdmin && bootstrap ? (
                   <SettingsPage
                     members={bootstrap.members}
                     settings={bootstrap.settings}
                     onRefreshAll={refreshAll}
                   />
                 ) : (
-                  <Navigate to="/" replace />
+                  <Navigate to={isAdmin ? '/' : '/calendar'} replace />
                 )
               }
             />
 
-            <Route path="*" element={<Navigate to="/" replace />} />
+            <Route path="*" element={<Navigate to={isAdmin ? '/' : '/calendar'} replace />} />
           </Routes>
         </Suspense>
       )}
@@ -411,7 +438,7 @@ export default function App() {
 
       <MobileExitGuard />
 
-      {exportOpen && (
+      {isAdmin && exportOpen && (
         <ExcelExportModal
           members={bootstrap?.members || []}
           defaultPeriodMode={activeTab === 'dashboard' ? periodType : 'MONTH'}

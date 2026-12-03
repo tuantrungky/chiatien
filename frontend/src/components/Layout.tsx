@@ -45,7 +45,7 @@ interface NavItem {
   label: string;
   mobileLabel: string;
   icon: typeof LayoutDashboard;
-  editorOnly?: boolean;
+  adminOnly?: boolean;
 }
 
 const ALL_NAV_ITEMS: NavItem[] = [
@@ -54,6 +54,7 @@ const ALL_NAV_ITEMS: NavItem[] = [
     label: 'Tổng quan',
     mobileLabel: 'Tổng quan',
     icon: LayoutDashboard,
+    adminOnly: true,
   },
   {
     id: 'calendar',
@@ -66,19 +67,21 @@ const ALL_NAV_ITEMS: NavItem[] = [
     label: 'Công nợ & Buổi chơi',
     mobileLabel: 'Công nợ',
     icon: ArrowRightLeft,
+    adminOnly: true,
   },
   {
     id: 'monthly',
     label: 'Tháng cầu & Vãng lai',
     mobileLabel: 'Tháng cầu',
     icon: Wallet,
+    adminOnly: true,
   },
   {
     id: 'settings',
     label: 'Quản trị & Cài đặt',
     mobileLabel: 'Cài đặt',
     icon: Settings,
-    editorOnly: true,
+    adminOnly: true,
   },
 ];
 
@@ -100,7 +103,7 @@ export function Layout({
   outstandingCount,
   children,
 }: LayoutProps) {
-  const { isEditor, isLoggedIn } = useAuth();
+  const { isAdmin, isEditor, isLoggedIn } = useAuth();
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [providerMode, setProviderMode] = useState<DbProviderMode>(() => getActiveProviderMode());
   const isMock = providerMode === 'mock';
@@ -118,7 +121,7 @@ export function Layout({
     return subscribeProviderMode((next) => setProviderMode(next));
   }, []);
 
-  const navItems = ALL_NAV_ITEMS.filter((item) => !item.editorOnly || isEditor);
+  const navItems = ALL_NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
 
   const handleSelectTab = (tab: ActiveTab) => {
     setQuickAddOpen(false);
@@ -150,7 +153,7 @@ export function Layout({
             <div className="flex items-center gap-1.5 mt-1">
               <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-100 bg-white/15 px-1.5 py-0.5 rounded">
                 <ShieldCheck className="w-3 h-3 text-emerald-300" />
-                {isEditor ? 'Editor Mode' : isLoggedIn ? 'Thành viên' : 'Viewer'}
+                {isAdmin ? 'Admin Mode' : isEditor ? 'Editor (Lịch)' : isLoggedIn ? 'Thành viên' : 'Viewer'}
               </span>
               <span
                 title={hasOverride ? 'Đang chuyển nguồn cục bộ trên thiết bị này' : undefined}
@@ -169,7 +172,7 @@ export function Layout({
           </div>
         </div>
 
-        {isEditor && (
+        {isAdmin && (
           <div className="p-3 pb-1 border-b border-slate-100">
             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 mb-2">
               Tạo buổi nhanh
@@ -254,7 +257,7 @@ export function Layout({
                 <h1 className="text-xs sm:text-sm font-extrabold text-[#113b66] truncate">{clubName}</h1>
                 <div className="flex items-center gap-1">
                   <span className="text-[10px] font-medium text-slate-500 truncate">
-                    {isEditor ? 'Quản lý Editor' : 'Gà nhà đá nhau'}
+                    {isAdmin ? 'Quản trị CLB' : isEditor ? 'Biên tập Lịch' : 'Gà nhà đá nhau'}
                   </span>
                   <span
                     className={`text-[9px] font-semibold px-1 rounded ${
@@ -283,7 +286,7 @@ export function Layout({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {isEditor && activeTab !== 'create' && (
+              {isAdmin && activeTab !== 'create' && (
                 <button
                   type="button"
                   onClick={() => setQuickAddOpen(true)}
@@ -334,13 +337,17 @@ export function Layout({
           </div>
         </header>
 
-        <main className="flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-4 pb-24 md:pb-10">
+        <main
+          className={`flex-1 max-w-5xl w-full mx-auto px-3.5 sm:px-6 pt-4 ${
+            navItems.length <= 1 ? 'pb-8' : 'pb-24 md:pb-10'
+          }`}
+        >
           {children}
         </main>
       </div>
 
       {/* Mobile Quick-Add Bottom Sheet (thay thế nút float để không che các nút thao tác khác) */}
-      {isEditor && activeTab !== 'create' && quickAddOpen && (
+      {isAdmin && activeTab !== 'create' && quickAddOpen && (
         <div
           role="dialog"
           aria-modal="true"
@@ -402,6 +409,7 @@ export function Layout({
       )}
 
       {/* Mobile Bottom Navigation */}
+      {navItems.length > 1 && (
       <nav
         aria-label="Điều hướng chính"
         className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 shadow-[0_-2px_10px_rgba(15,23,42,0.06)] pb-[env(safe-area-inset-bottom)]"
@@ -446,6 +454,7 @@ export function Layout({
           })}
         </div>
       </nav>
+      )}
     </div>
   );
 }

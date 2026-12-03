@@ -164,11 +164,32 @@ export function buildDebtsZaloMessage(params: {
     }
   }
 
+  const manualItems = debts?.manual?.items || [];
+  if (manualItems.length > 0) {
+    lines.push('');
+    lines.push('📝 KHOẢN NỢ TÙY CHỈNH / QUỸ KHÁC:');
+    for (const md of manualItems) {
+      const ov = getOverdueInfo(md.date, todayStr);
+      const ovTag = ov.severity !== 'NONE' ? ` ${ov.emoji} [${ov.label}]` : '';
+      const isRefund = md.target_type === 'CLUB_FUND' && md.direction === 'CREDITOR_OWES';
+      if (isRefund) {
+        lines.push(
+          `- ${md.creditor_name || 'Thủ quỹ'} -> ${md.member_name}: ${formatVND(md.amount)} (${md.title} • ${formatShortDateVN(md.date)})`
+        );
+      } else {
+        lines.push(
+          `- ${md.member_name} -> ${md.creditor_name || 'Thủ quỹ'}: ${formatVND(md.amount)} (${md.title} • ${formatShortDateVN(md.date)})${ovTag}`
+        );
+      }
+    }
+  }
+
   if (
     monthlyDues.length === 0 &&
     adhocDues.length === 0 &&
     guestDues.length === 0 &&
-    simplifiedDrinkingDebts.transfers.length === 0
+    simplifiedDrinkingDebts.transfers.length === 0 &&
+    manualItems.length === 0
   ) {
     lines.push('🎉 Hiện tại cả CLB đã thanh toán sạch nợ!');
   }
@@ -206,6 +227,9 @@ export function buildCombinedReconciliationZaloMessage(params: {
     }
     if (row.col3Drinking !== 0) {
       parts.push(`Nhậu ${row.col3Drinking >= 0 ? '+' : ''}${formatVND(row.col3Drinking)}`);
+    }
+    if (row.col4Manual !== 0) {
+      parts.push(`Quỹ khác ${row.col4Manual >= 0 ? '+' : ''}${formatVND(row.col4Manual)}`);
     }
     return parts.length > 0 ? ` (${parts.join(' | ')})` : '';
   };

@@ -79,7 +79,8 @@ export function CalendarPage({
   onCreateAdhocBadmintonOnDate,
   onCreateDrinkingOnDate,
 }: CalendarPageProps) {
-  const { isEditor, idToken, myMemberId, handleApiError } = useAuth();
+  const { isAdmin, isEditor, idToken, myMemberId, handleApiError } = useAuth();
+  const canEditSchedule = isAdmin || isEditor;
   const toast = useToast();
 
   const nowVN = getNowVN();
@@ -244,7 +245,7 @@ export function CalendarPage({
   };
 
   const handleMarkBadmintonPaid = async (att: Attendance, creditorId: string) => {
-    if (!isEditor || !idToken || payBusyKey) return;
+    if (!isAdmin || !idToken || payBusyKey) return;
     setPayBusyKey(att.attendance_id);
     try {
       await confirmPayment(idToken, {
@@ -271,7 +272,7 @@ export function CalendarPage({
   };
 
   const handleMarkDrinkingPaid = async (att: Attendance, receiverId: string) => {
-    if (!isEditor || !idToken || payBusyKey) return;
+    if (!isAdmin || !idToken || payBusyKey) return;
     setPayBusyKey(att.attendance_id);
     try {
       await confirmPayment(idToken, {
@@ -427,7 +428,7 @@ export function CalendarPage({
               </div>
             )}
 
-            {isEditor && (
+            {canEditSchedule && (
               <div className="space-y-2 pt-1">
                 {(selectedPlanStatus.status === 'UPCOMING' ||
                   selectedPlanStatus.status === 'ONGOING' ||
@@ -571,8 +572,8 @@ export function CalendarPage({
           </div>
         )}
 
-        {/* Các buổi thực tế đã diễn ra trong ngày */}
-        {selectedDaySessions.length > 0 && (
+        {/* Các buổi thực tế đã diễn ra trong ngày (Admin & Editor xem chi tiết buổi, chỉnh sửa buổi) */}
+        {canEditSchedule && selectedDaySessions.length > 0 && (
           <div className="space-y-2">
             <p className="text-[11px] font-bold text-slate-400 uppercase">Hoạt động thực tế</p>
             {selectedDaySessions.map((s) => {
@@ -654,7 +655,7 @@ export function CalendarPage({
                           <ChevronDown className="w-3.5 h-3.5" />
                         )}
                       </button>
-                      {isEditor && onEditSession && (
+                      {canEditSchedule && onEditSession && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -679,7 +680,7 @@ export function CalendarPage({
                       loading={loadingSessionId === s.session_id}
                       membersMap={membersMap}
                       myMemberId={myMemberId}
-                      isEditor={isEditor}
+                      isEditor={isAdmin}
                       treasurer={treasurer}
                       settings={settings}
                       busyKey={payBusyKey}
@@ -699,7 +700,7 @@ export function CalendarPage({
         )}
 
         {/* Thêm nhanh cho ngày (tách khối rõ ràng, dễ bấm trên mobile) */}
-        {isEditor && (
+        {canEditSchedule && (
           <div className="pt-2 border-t border-slate-100 space-y-2">
             <p className="text-[11px] font-bold text-slate-400 uppercase">
               Thêm nhanh ngày {formatDateVN(selectedDate)}
@@ -783,7 +784,7 @@ export function CalendarPage({
             Hôm nay
           </button>
 
-          {isEditor && (
+          {canEditSchedule && (
             <button
               type="button"
               onClick={handleOpenGenModal}
@@ -1059,7 +1060,7 @@ export function CalendarPage({
       )}
 
       {/* Modal Tạo lịch tháng cố định (Editor) */}
-      {genModalOpen && isEditor && (
+      {genModalOpen && canEditSchedule && (
         <GenerateScheduleModal
           activeMonth={activeMonth}
           todayStr={todayStr}
@@ -1071,7 +1072,7 @@ export function CalendarPage({
       )}
 
       {/* Modal Thêm / Sửa 1 ngày lịch lẻ */}
-      {dayModalOpen && isEditor && (
+      {dayModalOpen && canEditSchedule && (
         <ScheduleDayModal
           selectedDate={selectedDate}
           editingPlan={editingPlan}

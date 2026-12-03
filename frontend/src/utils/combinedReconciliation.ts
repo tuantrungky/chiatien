@@ -15,6 +15,7 @@ import type {
   BadmintonGuestDueItem,
   BadmintonMonthlyDueItem,
   BankInfo,
+  ManualDebtItem,
   Member,
   SeparatedDebtsData,
   Session,
@@ -30,11 +31,13 @@ export interface CombinedMemberBreakdown {
   col2Adhoc: number;
   col2BadmintonExtra: number;
   col3Drinking: number;
+  col4Manual: number;
   netTotal: number;
   monthlyDues: BadmintonMonthlyDueItem[];
   guestDues: BadmintonGuestDueItem[];
   adhocOwedDues: BadmintonAdhocDueItem[];
   adhocReceivableDues: BadmintonAdhocDueItem[];
+  manualDebts: ManualDebtItem[];
 }
 
 export interface CombinedReconciliationRow {
@@ -50,11 +53,13 @@ export interface CombinedReconciliationRow {
   col2Adhoc: number;
   col2BadmintonExtra: number;
   col3Drinking: number;
+  col4Manual: number;
   netTotal: number;
   monthlyDues: BadmintonMonthlyDueItem[];
   guestDues: BadmintonGuestDueItem[];
   adhocOwedDues: BadmintonAdhocDueItem[];
   adhocReceivableDues: BadmintonAdhocDueItem[];
+  manualDebts: ManualDebtItem[];
   memberBreakdowns: CombinedMemberBreakdown[];
   hasNonTreasurerAdhoc: boolean;
   payerBank: BankInfo | null;
@@ -69,6 +74,8 @@ export interface CombinedReconciliationSummary {
   totalCol2Guest: number;
   totalCol2AdhocGross: number;
   totalCol2ClubShuttle: number;
+  totalCol4ClubFund: number;
+  hasManualDebts: boolean;
   totalCollectFromMembers: number;
   totalRefundToMembers: number;
   treasurerSelfNet: number;
@@ -117,6 +124,10 @@ export function extractAvailableReconciliationMonths(debts: SeparatedDebtsData |
   }
   for (const att of debts.drinking.unpaidAttendances || []) {
     const m = String(att.session_date || '').slice(0, 7);
+    if (/^\d{4}-\d{2}$/.test(m)) months.add(m);
+  }
+  for (const md of debts.manual?.items || []) {
+    const m = String(md.date || '').slice(0, 7);
     if (/^\d{4}-\d{2}$/.test(m)) months.add(m);
   }
   return Array.from(months).sort((a, b) => b.localeCompare(a));
@@ -181,6 +192,8 @@ export function buildCombinedReconciliation(params: {
         totalCol2Guest: 0,
         totalCol2AdhocGross: 0,
         totalCol2ClubShuttle: 0,
+        totalCol4ClubFund: 0,
+        hasManualDebts: false,
         totalCollectFromMembers: 0,
         totalRefundToMembers: 0,
         treasurerSelfNet: 0,
@@ -201,11 +214,13 @@ export function buildCombinedReconciliation(params: {
         col2Adhoc: 0,
         col2BadmintonExtra: 0,
         col3Drinking: 0,
+        col4Manual: 0,
         netTotal: 0,
         monthlyDues: [],
         guestDues: [],
         adhocOwedDues: [],
         adhocReceivableDues: [],
+        manualDebts: [],
       };
       individualMap.set(memberId, entry);
     }
@@ -340,21 +355,50 @@ export function buildCombinedReconciliation(params: {
         (att) => String(att.session_date || '').slice(0, 7) !== filterMonth
       ));
 
+  // Cột 4: Khoản nợ tùy chỉnh / Quỹ khác (Khớp Excel)
+  let totalCol4ClubFund = 0;
+  let hasManualDebts = false;
+  for (const md of debts.manual?.items || []) {
+    if (!isAllMonths && String(md.date || '').slice(0, 7) !== filterMonth) continue;
+    const amt = Math.round(Number(md.amount) || 0);
+    if (amt <= 0) continue;
+    hasManualDebts = true;
+
+    if (md.target_type === 'CLUB_FUND') {
+      const item = ensureMember(md.member_id, md.member_name);
+      const delta = md.direction === 'CREDITOR_OWES' ? -amt : amt;
+      item.col4Manual += delta;
+      item.manualDebts.push(md);
+      totalCol4ClubFund += delta;
+    } else {
+      const debtor = ensureMember(md.member_id, md.member_name);
+      debtor.col4Manual += amt;
+      debtor.manualDebts.push(md);
+      if (md.creditor_id && md.creditor_id !== md.member_id) {
+        const creditor = ensureMember(md.creditor_id, md.creditor_name);
+        creditor.col4Manual -= amt;
+      }
+    }
+  }
+
   // Hoàn tất tổng từng cá nhân & lọc người thực sự có phát sinh
   const activeIndividuals: CombinedMemberBreakdown[] = [];
   for (const item of individualMap.values()) {
     item.col2BadmintonExtra = item.col2Guest + item.col2Adhoc;
-    item.netTotal = item.col1Monthly + item.col2BadmintonExtra + item.col3Drinking;
+    item.netTotal =
+      item.col1Monthly + item.col2BadmintonExtra + item.col3Drinking + item.col4Manual;
     const hasItems =
       item.monthlyDues.length > 0 ||
       item.guestDues.length > 0 ||
       item.adhocOwedDues.length > 0 ||
-      item.adhocReceivableDues.length > 0;
+      item.adhocReceivableDues.length > 0 ||
+      item.manualDebts.length > 0;
     const hasValues =
       item.col1Monthly !== 0 ||
       item.col2Guest !== 0 ||
       item.col2Adhoc !== 0 ||
-      item.col3Drinking !== 0;
+      item.col3Drinking !== 0 ||
+      item.col4Manual !== 0;
     if (hasItems || hasValues) {
       activeIndividuals.push(item);
     }
@@ -395,12 +439,14 @@ export function buildCombinedReconciliation(params: {
     const col2Adhoc = bucket.reduce((s, b) => s + b.col2Adhoc, 0);
     const col2BadmintonExtra = col2Guest + col2Adhoc;
     const col3Drinking = bucket.reduce((s, b) => s + b.col3Drinking, 0);
-    const netTotal = col1Monthly + col2BadmintonExtra + col3Drinking;
+    const col4Manual = bucket.reduce((s, b) => s + b.col4Manual, 0);
+    const netTotal = col1Monthly + col2BadmintonExtra + col3Drinking + col4Manual;
 
     const monthlyDues = bucket.flatMap((b) => b.monthlyDues);
     const guestDues = bucket.flatMap((b) => b.guestDues);
     const adhocOwedDues = bucket.flatMap((b) => b.adhocOwedDues);
     const adhocReceivableDues = bucket.flatMap((b) => b.adhocReceivableDues);
+    const manualDebts = bucket.flatMap((b) => b.manualDebts);
 
     const isTreasurerRow =
       Boolean(treasurerMemberId) &&
@@ -408,7 +454,8 @@ export function buildCombinedReconciliation(params: {
 
     const hasNonTreasurerAdhoc =
       adhocOwedDues.some((a) => a.creditor_id !== treasurerMemberId) ||
-      adhocReceivableDues.some((a) => a.creditor_id !== treasurerMemberId);
+      adhocReceivableDues.some((a) => a.creditor_id !== treasurerMemberId) ||
+      manualDebts.some((md) => md.target_type === 'MEMBER');
 
     const payerBank =
       toBankInfo(payerMember) ||
@@ -459,11 +506,13 @@ export function buildCombinedReconciliation(params: {
       col2Adhoc,
       col2BadmintonExtra,
       col3Drinking,
+      col4Manual,
       netTotal,
       monthlyDues,
       guestDues,
       adhocOwedDues,
       adhocReceivableDues,
+      manualDebts,
       memberBreakdowns: bucket,
       hasNonTreasurerAdhoc,
       payerBank,
@@ -511,6 +560,8 @@ export function buildCombinedReconciliation(params: {
       totalCol2Guest,
       totalCol2AdhocGross,
       totalCol2ClubShuttle,
+      totalCol4ClubFund,
+      hasManualDebts,
       totalCollectFromMembers,
       totalRefundToMembers,
       treasurerSelfNet,

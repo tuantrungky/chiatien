@@ -133,11 +133,27 @@ function doPost(e) {
       }
     }
 
-    // 3. Từ đây trở xuống BẮT BUỘC phải là Editor hoặc Admin
+    // 3. Từ đây trở xuống BẮT BUỘC phải là Editor (chỉ Lịch) hoặc Admin (toàn quyền)
     if (!auth.isEditor) {
       return jsonError_(
         'FORBIDDEN',
-        'Tài khoản ' + auth.email + ' chỉ có quyền thành viên xem công khai, không thể chỉnh sửa dữ liệu.',
+        'Tài khoản ' + auth.email + ' chỉ có quyền xem lịch, không thể chỉnh sửa dữ liệu.',
+        403
+      );
+    }
+
+    var editorAllowedActions = {
+      generateSchedule: true,
+      updateScheduleDay: true,
+      createSession: true,
+      updateSession: true,
+      parseBillAI: true,
+      parseReceipt: true
+    };
+    if (auth.role !== 'ADMIN' && !editorAllowedActions[action]) {
+      return jsonError_(
+        'FORBIDDEN',
+        'Chỉ ADMIN mới có quyền thao tác module này.',
         403
       );
     }
@@ -204,6 +220,30 @@ function doPost(e) {
 
         case 'undoSettlement':
           result = undoSettlementRecord(payload);
+          break;
+
+        case 'upsertManualDebt':
+          result = upsertManualDebtRecord(payload, auth.email);
+          break;
+
+        case 'deleteManualDebt':
+          result = deleteManualDebtRecord(payload);
+          break;
+
+        case 'markManualDebtPaid':
+          result = markManualDebtPaidRecord(payload, auth.email);
+          break;
+
+        case 'updateMonthlyDue':
+          result = updateMonthlyDueRecord(payload, auth.email);
+          break;
+
+        case 'deleteMonthlyDue':
+          result = deleteMonthlyDueRecord(payload);
+          break;
+
+        case 'updateAttendanceDebt':
+          result = updateAttendanceDebtRecord(payload);
           break;
 
         case 'generateSchedule':

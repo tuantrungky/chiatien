@@ -496,6 +496,7 @@ function filterDatasetUpToDate(dataset: ClubDataset, cutoffDate: string, inclusi
     monthly_dues: dataset.monthly_dues.filter((d) => keepBillMonth(d.month)),
     settlements: dataset.settlements.filter((st) => keepDate(st.settled_at)),
     fund_ledger: (dataset.fund_ledger || []).filter((e) => keepDate(e.date)),
+    manual_debts: (dataset.manual_debts || []).filter((md) => keepDate(md.date)),
   };
 }
 

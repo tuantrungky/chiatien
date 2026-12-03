@@ -13,7 +13,9 @@ import type {
   GuestStatsData,
   IssueMonthlyBillPayload,
   ManageEditorsPayload,
+  ManualDebt,
   MarkDuePaidPayload,
+  MarkManualDebtPaidPayload,
   Member,
   MemberPrivateRecord,
   MonthlyBill,
@@ -23,6 +25,7 @@ import type {
   PeriodType,
   SaveMonthlyContributionsPayload,
   SaveMonthlyFundTransactionsPayload,
+  ScheduleBundleData,
   ScheduleData,
   ScheduleDay,
   SeparatedDebtsData,
@@ -33,10 +36,13 @@ import type {
   SettingsMap,
   Settlement,
   TransferFundsPayload,
+  UpdateAttendanceDebtPayload,
   UpdateMonthlyBillChecklistPayload,
+  UpdateMonthlyDuePayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
+  UpsertManualDebtPayload,
   UpsertMemberPayload,
   VerifyEditorResponse,
 } from '../../types';
@@ -54,6 +60,7 @@ export type CollectionKey =
   | 'monthly_dues'
   | 'settlements'
   | 'fund_ledger'
+  | 'manual_debts'
   | 'settings'
   | 'editors';
 
@@ -67,6 +74,7 @@ export interface RawClubTables {
   monthly_dues: MonthlyDue[];
   settlements: Settlement[];
   fund_ledger?: FundLedgerEntry[];
+  manual_debts?: ManualDebt[];
   settings: SettingRow[];
   editors: Editor[];
 }
@@ -84,6 +92,7 @@ export interface ClubDataset {
   monthly_dues: MonthlyDue[];
   settlements: Settlement[];
   fund_ledger?: FundLedgerEntry[];
+  manual_debts?: ManualDebt[];
   editors: Editor[];
 }
 
@@ -132,6 +141,10 @@ export interface DataProvider {
 
   fetchAllData(periodType?: PeriodType, refDate?: string, month?: string): Promise<AllDataResponse>;
   fetchBootstrap(): Promise<BootstrapData>;
+  fetchScheduleBundle(
+    month: string,
+    options?: { includeSessions?: boolean }
+  ): Promise<ScheduleBundleData>;
   fetchSessionDetail(sessionId: string): Promise<SessionDetailData>;
   fetchSchedule(month: string): Promise<ScheduleData>;
   fetchMonthlyBill(month: string): Promise<MonthlyBillData>;
@@ -154,6 +167,31 @@ export interface DataProvider {
     idToken: string,
     settlementId: string
   ): Promise<{ undoneSettlementId: string; updatedDebts: SeparatedDebtsData }>;
+
+  upsertManualDebt(
+    idToken: string,
+    payload: UpsertManualDebtPayload
+  ): Promise<{ debt: ManualDebt; debts: SeparatedDebtsData }>;
+  deleteManualDebt(
+    idToken: string,
+    debtId: string
+  ): Promise<{ deletedDebtId: string; debts: SeparatedDebtsData }>;
+  markManualDebtPaid(
+    idToken: string,
+    payload: MarkManualDebtPaidPayload
+  ): Promise<{ debt: ManualDebt; debts: SeparatedDebtsData }>;
+  updateMonthlyDue(
+    idToken: string,
+    payload: UpdateMonthlyDuePayload
+  ): Promise<{ monthlyBill: MonthlyBillData; debts: SeparatedDebtsData }>;
+  deleteMonthlyDue(
+    idToken: string,
+    dueId: string
+  ): Promise<{ deletedDueId: string; monthlyBill: MonthlyBillData; debts: SeparatedDebtsData }>;
+  updateAttendanceDebt(
+    idToken: string,
+    payload: UpdateAttendanceDebtPayload
+  ): Promise<{ attendance: Attendance; debts: SeparatedDebtsData }>;
 
   generateSchedule(idToken: string, payload: GenerateSchedulePayload): Promise<ScheduleData>;
   updateScheduleDay(

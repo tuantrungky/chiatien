@@ -9,21 +9,25 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Edit3,
   Info,
   Link2,
   Loader2,
   QrCode,
   Scale,
+  UserCog,
   Users,
   X,
 } from 'lucide-react';
 import type { VietQRModalData } from '../VietQRModal';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
-import { confirmPayment, markDuePaid } from '../../services/api';
+import { confirmPayment, markDuePaid, markManualDebtPaid } from '../../services/api';
+import MemberDebtManagerModal, { FUND_LABELS } from './MemberDebtManagerModal';
 import type {
   BadmintonAdhocDueItem,
   BootstrapData,
+  FundAccountId,
   SeparatedDebtsData,
   Session,
 } from '../../types';
@@ -68,9 +72,10 @@ export function CombinedReconciliationTab({
   onOpenQr,
   onRefreshAll,
 }: CombinedReconciliationTabProps) {
-  const { isEditor, idToken, myMemberId, setMyMemberId, handleApiError } = useAuth();
+  const { isAdmin, idToken, myMemberId, setMyMemberId, handleApiError } = useAuth();
   const navigate = useNavigate();
   const toast = useToast();
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
 
   const members = bootstrap?.members || [];
   const activeCouples = useMemo(() => {
@@ -187,11 +192,17 @@ export function CombinedReconciliationTab({
     const hasNonTreasurerDrinking = row.memberBreakdowns.some(
       (b) => b.memberId !== treasurerMemberId && b.col3Drinking !== 0
     );
-    return hasTreasurerBadmintonItems || hasNonTreasurerDrinking;
+    const hasTreasurerManual = row.manualDebts.some(
+      (d) =>
+        d.target_type === 'CLUB_FUND' ||
+        d.creditor_id === treasurerMemberId ||
+        d.member_id === treasurerMemberId
+    );
+    return hasTreasurerBadmintonItems || hasNonTreasurerDrinking || hasTreasurerManual;
   };
 
   const executeSettleSingleRow = async (row: CombinedReconciliationRow) => {
-    if (!isEditor || !idToken || busy) return;
+    if (!isAdmin || !idToken || busy) return;
     setBusy(true);
     setActionError(null);
     try {
@@ -260,6 +271,23 @@ export function CombinedReconciliationTab({
         }
       }
 
+      // 4. Gạch các khoản Quỹ khác / Nợ tùy chỉnh qua Thủ quỹ trong dòng
+      const seenManualIds = new Set<string>();
+      for (const mDebt of row.manualDebts) {
+        if (seenManualIds.has(mDebt.debt_id)) continue;
+        const eligible =
+          mDebt.target_type === 'CLUB_FUND' ||
+          mDebt.creditor_id === treasurerMemberId ||
+          mDebt.member_id === treasurerMemberId;
+        if (!eligible) continue;
+        seenManualIds.add(mDebt.debt_id);
+        await markManualDebtPaid(idToken, {
+          debtId: mDebt.debt_id,
+          isPaid: true,
+          method: 'VIETQR',
+        });
+      }
+
       setConfirmModal(null);
       toast.success(`Đã xác nhận đối soát gộp cho ${row.displayName}.`);
     } catch (err) {
@@ -271,7 +299,7 @@ export function CombinedReconciliationTab({
   };
 
   const executeSettleBatchAll = async () => {
-    if (!isEditor || !idToken || busy || filterMonth !== 'ALL') return;
+    if (!isAdmin || !idToken || busy || filterMonth !== 'ALL') return;
     setBusy(true);
     setActionError(null);
     try {
@@ -364,8 +392,20 @@ export function CombinedReconciliationTab({
         }
       }
 
+      // 4. Gạch toàn bộ khoản Quỹ khác / Nợ tùy chỉnh đang mở
+      const seenManualIds = new Set<string>();
+      for (const mDebt of debts?.manual?.items || []) {
+        if (seenManualIds.has(mDebt.debt_id)) continue;
+        seenManualIds.add(mDebt.debt_id);
+        await markManualDebtPaid(idToken, {
+          debtId: mDebt.debt_id,
+          isPaid: true,
+          method: 'VIETQR',
+        });
+      }
+
       setConfirmModal(null);
-      toast.success('Đã chốt toàn bộ đợt đối soát gộp (1+2+3)!');
+      toast.success('Đã chốt toàn bộ đợt đối soát gộp!');
     } catch (err) {
       setActionError(handleApiError(err));
     } finally {
@@ -477,7 +517,7 @@ export function CombinedReconciliationTab({
               <span>Copy Zalo bảng 1+2+3</span>
             </button>
 
-            {isEditor && filterMonth === 'ALL' && result.rows.length > 0 && (
+            {isAdmin && filterMonth === 'ALL' && result.rows.length > 0 && (
               <button
                 type="button"
                 disabled={busy}
@@ -498,7 +538,7 @@ export function CombinedReconciliationTab({
             {activeCouples.length === 0 ? (
               <span>
                 Chưa ghép cặp đôi nào (1 người trả hộ 2 người).{' '}
-                {!isEditor && 'Nhờ Thủ quỹ/Editor thiết lập trong Cài đặt → Thành viên.'}
+                {!isAdmin && 'Nhờ Thủ quỹ/Admin thiết lập trong Cài đặt → Thành viên.'}
               </span>
             ) : (
               <>
@@ -514,7 +554,7 @@ export function CombinedReconciliationTab({
               </>
             )}
           </div>
-          {isEditor && (
+          {isAdmin && (
             <button
               type="button"
               onClick={() => navigate('/settings?tab=members&focus=couples')}
@@ -609,7 +649,14 @@ export function CombinedReconciliationTab({
                   <th className="py-3 px-3 text-right">1. Cầu tháng</th>
                   <th className="py-3 px-3 text-right">2. VL &amp; Phát sinh</th>
                   <th className="py-3 px-3 text-right">3. Ăn nhậu</th>
-                  <th className="py-3 px-3 text-right">Thực chuyển (1+2+3)</th>
+                  {result.summary.hasManualDebts && (
+                    <th className="py-3 px-3 text-right text-indigo-700">4. Quỹ khác</th>
+                  )}
+                  <th className="py-3 px-3 text-right">
+                    {result.summary.hasManualDebts
+                      ? 'Thực chuyển (1+2+3+4)'
+                      : 'Thực chuyển (1+2+3)'}
+                  </th>
                   <th className="py-3 px-4 text-right">Thao tác</th>
                 </tr>
               </thead>
@@ -684,6 +731,19 @@ export function CombinedReconciliationTab({
                         >
                           {formatSignedVND(row.col3Drinking)}
                         </td>
+                        {result.summary.hasManualDebts && (
+                          <td
+                            className={`py-3 px-3 text-right font-medium ${
+                              row.col4Manual > 0
+                                ? 'text-indigo-700'
+                                : row.col4Manual < 0
+                                ? 'text-emerald-700'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {formatSignedVND(row.col4Manual)}
+                          </td>
+                        )}
                         <td className="py-3 px-3 text-right">
                           <span
                             className={`text-sm font-extrabold ${
@@ -728,7 +788,19 @@ export function CombinedReconciliationTab({
                                 <span>VietQR</span>
                               </button>
                             )}
-                            {isEditor && canSettleSingleRow(row) && (
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => setEditingMemberId(row.payerMemberId)}
+                                title="Sửa các khoản nợ / thêm nợ tùy chỉnh cho người này"
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 text-[11px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                                <span>Sửa</span>
+                              </button>
+                            )}
+                            {isAdmin && canSettleSingleRow(row) && (
                               <button
                                 type="button"
                                 disabled={busy}
@@ -744,7 +816,7 @@ export function CombinedReconciliationTab({
                       </tr>
                       {isExpanded && (
                         <tr key={`${row.rowKey}-detail`} className="bg-slate-50/90">
-                          <td colSpan={6} className="px-6 py-3">
+                          <td colSpan={result.summary.hasManualDebts ? 7 : 6} className="px-6 py-3">
                             <RowBreakdownDetail row={row} />
                           </td>
                         </tr>
@@ -816,7 +888,11 @@ export function CombinedReconciliationTab({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-1.5 text-[11px] bg-slate-50 rounded-xl p-2 border border-slate-100">
+                  <div
+                    className={`grid ${
+                      result.summary.hasManualDebts ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+                    } gap-1.5 text-[11px] bg-slate-50 rounded-xl p-2 border border-slate-100`}
+                  >
                     <div>
                       <p className="text-slate-500">1. Cầu tháng</p>
                       <p className="font-bold text-slate-800">{formatSignedVND(row.col1Monthly)}</p>
@@ -831,6 +907,14 @@ export function CombinedReconciliationTab({
                       <p className="text-slate-500">3. Ăn nhậu</p>
                       <p className="font-bold text-slate-800">{formatSignedVND(row.col3Drinking)}</p>
                     </div>
+                    {result.summary.hasManualDebts && (
+                      <div>
+                        <p className="text-indigo-700">4. Quỹ khác</p>
+                        <p className="font-bold text-indigo-800">
+                          {formatSignedVND(row.col4Manual)}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   {isExpanded && <RowBreakdownDetail row={row} />}
@@ -861,7 +945,18 @@ export function CombinedReconciliationTab({
                         <span>VietQR</span>
                       </button>
                     )}
-                    {isEditor && canSettleSingleRow(row) && (
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setEditingMemberId(row.payerMemberId)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <UserCog className="w-3.5 h-3.5" />
+                        <span>Sửa nợ</span>
+                      </button>
+                    )}
+                    {isAdmin && canSettleSingleRow(row) && (
                       <button
                         type="button"
                         disabled={busy}
@@ -937,6 +1032,11 @@ export function CombinedReconciliationTab({
                       Ghi nhận giao dịch cân bằng Ăn nhậu qua Thủ quỹ {result.treasurerName}.
                     </li>
                   )}
+                  {confirmModal.row.manualDebts.length > 0 && (
+                    <li>
+                      Gạch {confirmModal.row.manualDebts.length} khoản Quỹ khác / Nợ tùy chỉnh.
+                    </li>
+                  )}
                 </ul>
 
                 {confirmModal.row.hasNonTreasurerAdhoc && (
@@ -966,6 +1066,9 @@ export function CombinedReconciliationTab({
                     khoản vãng lai &amp; cầu phát sinh
                   </li>
                   <li>Toàn bộ công nợ ăn nhậu đối soát qua Thủ quỹ {result.treasurerName}</li>
+                  {(debts?.manual?.items.length || 0) > 0 && (
+                    <li>{debts?.manual?.items.length || 0} khoản Quỹ khác / Nợ tùy chỉnh</li>
+                  )}
                 </ul>
               </div>
             )}
@@ -996,6 +1099,19 @@ export function CombinedReconciliationTab({
           </div>
         </div>
       )}
+      {/* Modal chỉnh sửa nợ trực tiếp theo thành viên */}
+      <MemberDebtManagerModal
+        isOpen={Boolean(editingMemberId)}
+        initialMemberId={editingMemberId || undefined}
+        members={members}
+        debts={debts}
+        sessions={sessions}
+        treasurerMemberId={treasurerMemberId}
+        onClose={() => setEditingMemberId(null)}
+        onSuccess={async () => {
+          await onRefreshAll();
+        }}
+      />
     </div>
   );
 }
@@ -1017,7 +1133,8 @@ function RowBreakdownDetail({ row }: { row: CombinedReconciliationRow }) {
                   <span className="text-slate-500 ml-1.5">
                     (Tháng {formatSignedVND(mb.col1Monthly)}, VL/PS{' '}
                     {formatSignedVND(mb.col2BadmintonExtra)}, Nhậu{' '}
-                    {formatSignedVND(mb.col3Drinking)})
+                    {formatSignedVND(mb.col3Drinking)}
+                    {mb.col4Manual !== 0 ? `, Quỹ khác ${formatSignedVND(mb.col4Manual)}` : ''})
                   </span>
                 </div>
                 <span className="font-extrabold text-slate-900">
@@ -1079,6 +1196,31 @@ function RowBreakdownDetail({ row }: { row: CombinedReconciliationRow }) {
             ? `Cần bù thêm ${formatVND(row.col3Drinking)}`
             : `Đã ứng dư được nhận lại ${formatVND(Math.abs(row.col3Drinking))}`}
         </p>
+      )}
+
+      {row.manualDebts.length > 0 && (
+        <div>
+          <p className="font-bold text-indigo-800">4. Khoản nợ tùy chỉnh / Quỹ khác:</p>
+          <ul className="list-disc pl-4 text-slate-600">
+            {row.manualDebts.map((m) => (
+              <li key={m.debt_id}>
+                {m.member_name} — {m.title} ({formatShortDateVN(m.date)},{' '}
+                {m.target_type === 'CLUB_FUND'
+                  ? FUND_LABELS[(m.fund_id as FundAccountId) || 'OPERATING_FUND'] || 'Quỹ CLB'
+                  : m.creditor_name}
+                ):{' '}
+                <strong
+                  className={
+                    m.direction === 'CREDITOR_OWES' ? 'text-emerald-700' : 'text-rose-600'
+                  }
+                >
+                  {m.direction === 'CREDITOR_OWES' ? '−' : '+'}
+                  {formatVND(m.amount)}
+                </strong>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   );

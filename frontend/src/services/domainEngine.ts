@@ -27,7 +27,11 @@ import type {
   GuestStatsData,
   IssueMonthlyBillPayload,
   ManageEditorsPayload,
+  ManualDebt,
+  ManualDebtDirection,
+  ManualDebtTargetType,
   MarkDuePaidPayload,
+  MarkManualDebtPaidPayload,
   Member,
   MemberPrivateRecord,
   MonthlyBill,
@@ -40,6 +44,7 @@ import type {
   ResetAccountingResult,
   SaveMonthlyContributionsPayload,
   SaveMonthlyFundTransactionsPayload,
+  ScheduleBundleData,
   ScheduleData,
   ScheduleDay,
   SeparatedDebtsData,
@@ -55,15 +60,18 @@ import type {
   ShuttleContributionTiming,
   ShuttleInventoryLot,
   TransferFundsPayload,
+  UpdateAttendanceDebtPayload,
   UpdateMonthlyBillChecklistPayload,
+  UpdateMonthlyDuePayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
+  UpsertManualDebtPayload,
   UpsertMemberPayload,
 } from '../types';
 import { calculateAdhocPerPerson } from '../utils/badmintonCost';
 import { getNowVN, getPeriodRange, getTodayDateStr } from '../utils/dateFilters';
-import { buildBadmintonDues, simplifyDebts } from '../utils/debtSimplifier';
+import { buildBadmintonDues, buildManualDebts, simplifyDebts } from '../utils/debtSimplifier';
 import { calculateDrinkingSplit } from '../utils/drinkingSplit';
 import { calculateDetailedMonthlyBill, calculateMonthlyBill } from '../utils/monthlyBill';
 import {
@@ -520,6 +528,7 @@ function cloneDataset(dataset: ClubDataset): ClubDataset {
     monthly_dues: structuredClone(dataset.monthly_dues),
     settlements: structuredClone(dataset.settlements),
     fund_ledger: dataset.fund_ledger ? structuredClone(dataset.fund_ledger) : [],
+    manual_debts: dataset.manual_debts ? structuredClone(dataset.manual_debts) : [],
     editors: structuredClone(dataset.editors),
   };
 }
@@ -597,6 +606,9 @@ export function applyMutationPlanToDataset(
 
   next.fund_ledger = deleteTable((next.fund_ledger || []) as unknown as Record<string, unknown>[], 'entry_id', deletes.fund_ledger) as unknown as FundLedgerEntry[];
   next.fund_ledger = upsertTable((next.fund_ledger || []) as unknown as Record<string, unknown>[], 'entry_id', upserts.fund_ledger) as unknown as FundLedgerEntry[];
+
+  next.manual_debts = deleteTable((next.manual_debts || []) as unknown as Record<string, unknown>[], 'debt_id', deletes.manual_debts) as unknown as ManualDebt[];
+  next.manual_debts = upsertTable((next.manual_debts || []) as unknown as Record<string, unknown>[], 'debt_id', upserts.manual_debts) as unknown as ManualDebt[];
 
   next.editors = deleteTable(next.editors as unknown as Record<string, unknown>[], 'email', deletes.editors) as unknown as Editor[];
   next.editors = upsertTable(next.editors as unknown as Record<string, unknown>[], 'email', upserts.editors) as unknown as Editor[];
@@ -1179,7 +1191,18 @@ export function buildMonthlyBillData(
     shuttleInventoryCashNet +
     drinkingEventBalance +
     clearingNetHeld;
-  const totalClubReceivables = unpaidMainTotal + unpaidAmount + unpaidClubFundShuttle;
+  let manualClubReceivables = 0;
+  let manualClubPayables = 0;
+  for (const md of dataset.manual_debts || []) {
+    if (md.is_paid || md.target_type !== 'CLUB_FUND') continue;
+    if (md.fund_id === 'DEPOSIT_FUND') continue;
+    const amt = Math.max(0, Math.round(Number(md.amount) || 0));
+    if (amt <= 0) continue;
+    if (md.direction === 'CREDITOR_OWES') manualClubPayables += amt;
+    else manualClubReceivables += amt;
+  }
+  const totalClubReceivables =
+    unpaidMainTotal + unpaidAmount + unpaidClubFundShuttle + manualClubReceivables;
   const totalNonCashAssets = venueDepositAsset + shuttleInventoryValue;
   const totalClubNetWorth =
     expectedTreasurerBankCash +
@@ -1187,7 +1210,8 @@ export function buildMonthlyBillData(
     totalNonCashAssets -
     memberDepositLiability -
     carryOverCreditsLiability -
-    clearingNetHeld;
+    clearingNetHeld -
+    manualClubPayables;
 
   const fundSummary: ClubFundSummary = {
     reserveBalance,
@@ -1394,17 +1418,41 @@ export function buildDebtsData(dataset: ClubDataset): SeparatedDebtsData {
     to_name: st.to_name || membersMap.get(st.to_member_id)?.name || st.to_member_id,
   });
 
+  const isManualSettlement = (st: Settlement): boolean =>
+    String(st.source_ledger_ids || '').trim().startsWith('MDB:');
+
+  const paidMonthlyDues = dataset.monthly_dues
+    .filter((d) => d.is_paid)
+    .map((d) => ({
+      due_id: d.due_id,
+      month: d.month,
+      member_id: d.member_id,
+      member_name: membersMap.get(d.member_id)?.name || d.member_name || d.member_id,
+      amount: Math.round(Number(d.amount) || 0),
+      base_amount: d.base_amount ?? d.amount,
+      credit_amount: d.credit_amount ?? 0,
+      credit_note: d.credit_note || '',
+      is_new_member: d.is_new_member,
+      issued_at: d.issued_at || billByMonth.get(d.month)?.updated_at?.slice(0, 10) || `${d.month}-01`,
+      is_paid: true,
+      paid_at: d.paid_at || '',
+      confirmed_by: d.confirmed_by || '',
+      transferContent: '',
+      vietQrUrl: null,
+    }))
+    .sort((a, b) => (b.paid_at || b.month).localeCompare(a.paid_at || a.month) || a.member_name.localeCompare(b.member_name, 'vi'));
+
   const badminton = {
     ...badmintonBase,
     monthlyDues: badmintonBase.monthlyDues.map((d) => ({
       ...d,
       issued_at: d.issued_at || billByMonth.get(d.month)?.updated_at?.slice(0, 10) || `${d.month}-01`,
     })),
+    paidMonthlyDues,
     recentSettlements: dataset.settlements
-      .filter((s) => s.category === 'BADMINTON')
+      .filter((s) => s.category === 'BADMINTON' && !isManualSettlement(s))
       .map(enrichSettlement)
-      .sort((a, b) => b.settled_at.localeCompare(a.settled_at))
-      .slice(0, 30),
+      .sort((a, b) => b.settled_at.localeCompare(a.settled_at)),
   };
 
   const drinkingUnpaid = dataset.attendance
@@ -1416,7 +1464,7 @@ export function buildDebtsData(dataset: ClubDataset): SeparatedDebtsData {
     }));
 
   const unreconciledDrinking = dataset.settlements.filter(
-    (s) => !s.is_reconciled && (!s.category || s.category === 'DRINKING')
+    (s) => !s.is_reconciled && !isManualSettlement(s) && (!s.category || s.category === 'DRINKING')
   );
 
   const simplified = simplifyDebts({
@@ -1424,6 +1472,14 @@ export function buildDebtsData(dataset: ClubDataset): SeparatedDebtsData {
     sessions: dataset.sessions,
     members: dataset.members,
     unreconciledSettlements: unreconciledDrinking,
+    transferPrefix: dataset.settings.transfer_prefix,
+    vietqrTemplate: dataset.settings.vietqr_template,
+  });
+
+  const manualBase = buildManualDebts({
+    manualDebts: dataset.manual_debts || [],
+    members: dataset.members,
+    treasurerMemberId: dataset.settings.treasurer_member_id,
     transferPrefix: dataset.settings.transfer_prefix,
     vietqrTemplate: dataset.settings.vietqr_template,
   });
@@ -1452,13 +1508,19 @@ export function buildDebtsData(dataset: ClubDataset): SeparatedDebtsData {
       })),
       unpaidAttendances: drinkingUnpaid,
       recentSettlements: dataset.settlements
-        .filter((s) => !s.category || s.category === 'DRINKING')
+        .filter((s) => !isManualSettlement(s) && (!s.category || s.category === 'DRINKING'))
         .map(enrichSettlement)
-        .sort((a, b) => b.settled_at.localeCompare(a.settled_at))
-        .slice(0, 30),
+        .sort((a, b) => b.settled_at.localeCompare(a.settled_at)),
       unreconciledSettlements: unreconciledDrinking.map(enrichSettlement),
       imbalanceAmount: simplified.imbalanceAmount ?? 0,
       totalOutstanding: simplified.totalOutstanding,
+    },
+    manual: {
+      ...manualBase,
+      recentSettlements: dataset.settlements
+        .filter((s) => isManualSettlement(s))
+        .map(enrichSettlement)
+        .sort((a, b) => b.settled_at.localeCompare(a.settled_at)),
     },
   };
 }
@@ -1695,6 +1757,37 @@ export function buildSessionDetail(dataset: ClubDataset, sessionId: string): Ses
     }));
 
   return { session, attendances, items };
+}
+
+export function buildScheduleBundleData(
+  dataset: ClubDataset,
+  month?: string,
+  includeSessions = false
+): ScheduleBundleData {
+  const targetMonth =
+    month && /^\d{4}-\d{2}$/.test(month.trim())
+      ? month.trim()
+      : getTodayDateStr().slice(0, 7);
+  const membersMap = buildMembersMap(dataset.members);
+  const sessions: Session[] = includeSessions
+    ? [...dataset.sessions]
+        .sort((a, b) => b.date.localeCompare(a.date) || b.created_at.localeCompare(a.created_at))
+        .map((s) => ({
+          ...s,
+          payer_name: s.payer_name || membersMap.get(s.payer_id)?.name || s.payer_id,
+        }))
+    : [];
+  return {
+    bootstrap: {
+      settings: { ...dataset.settings },
+      members: [...dataset.members],
+      closedMonths: (dataset.monthly_bills || [])
+        .filter((b) => b.status === 'CLOSED')
+        .map((b) => b.month),
+    },
+    schedule: buildScheduleData(dataset, targetMonth),
+    sessions,
+  };
 }
 
 export function buildAllData(
@@ -2954,6 +3047,51 @@ export function planUndoSettlement(
   const st = dataset.settlements.find((s) => s.settlement_id === settlementId);
   if (!st) {
     throw new ApiClientError('NOT_FOUND', `Không tìm thấy giao dịch thanh toán ${settlementId}`, 404);
+  }
+
+  const rawLedgerRef = String(st.source_ledger_ids || '').trim();
+  if (rawLedgerRef.startsWith('MDB:')) {
+    const debtId = rawLedgerRef.slice(4).trim();
+    const debt = (dataset.manual_debts || []).find((d) => d.debt_id === debtId);
+    const upserts: Partial<Record<CollectionKey, MutationUpsertItem[]>> = {};
+    const deletes: Partial<Record<CollectionKey, string[]>> = {
+      settlements: [settlementId],
+    };
+    if (debt) {
+      const revertedDebt: ManualDebt = {
+        ...debt,
+        is_paid: false,
+        paid_at: '',
+        settlement_id: '',
+        fund_ledger_entry_id: '',
+        updated_at: nowIsoVN(),
+      };
+      upserts.manual_debts = [
+        { id: revertedDebt.debt_id, data: revertedDebt as unknown as Record<string, unknown> },
+      ];
+    }
+    const ledgerIdToDel = debt?.fund_ledger_entry_id || `FLG_MDB_${debtId}`;
+    if ((dataset.fund_ledger || []).some((e) => e.entry_id === ledgerIdToDel)) {
+      deletes.fund_ledger = [ledgerIdToDel];
+    }
+    const manualPlan: BatchMutationPlan<{
+      undoneSettlementId: string;
+      updatedDebts: SeparatedDebtsData;
+    }> = {
+      upserts,
+      deletes,
+      result: {
+        undoneSettlementId: settlementId,
+        updatedDebts: {
+          treasurerMemberId: '',
+          badminton: {} as SeparatedDebtsData['badminton'],
+          drinking: {} as SeparatedDebtsData['drinking'],
+        },
+      },
+    };
+    const nextDataset = applyMutationPlanToDataset(dataset, manualPlan);
+    manualPlan.result.updatedDebts = buildDebtsData(nextDataset);
+    return manualPlan;
   }
 
   const category = (st.category || 'DRINKING').toUpperCase();
@@ -4590,6 +4728,7 @@ export interface ResetTargetIdsResult {
   monthly_dues: string[];
   settlements: string[];
   fund_ledger: string[];
+  manual_debts: string[];
   schedule: string[];
   counts: Record<string, number>;
 }
@@ -4612,6 +4751,7 @@ export function computeResetTargetIds(
     const monthly_dues = (dataset.monthly_dues || []).map((d) => d.due_id).filter(Boolean);
     const settlements = (dataset.settlements || []).map((st) => st.settlement_id).filter(Boolean);
     const fund_ledger = (dataset.fund_ledger || []).map((e) => e.entry_id).filter(Boolean);
+    const manual_debts = (dataset.manual_debts || []).map((md) => md.debt_id).filter(Boolean);
     const schedule = includeSchedule
       ? (dataset.schedule || []).map((sc) => sc.plan_id).filter(Boolean)
       : [];
@@ -4624,6 +4764,7 @@ export function computeResetTargetIds(
       monthly_dues,
       settlements,
       fund_ledger,
+      manual_debts,
       schedule,
       counts: {
         sessions: sessions.length,
@@ -4633,6 +4774,7 @@ export function computeResetTargetIds(
         monthly_dues: monthly_dues.length,
         settlements: settlements.length,
         fund_ledger: fund_ledger.length,
+        manual_debts: manual_debts.length,
         schedule: schedule.length,
       },
     };
@@ -4695,6 +4837,14 @@ export function computeResetTargetIds(
     .map((e) => e.entry_id)
     .filter(Boolean);
 
+  const manual_debts = (dataset.manual_debts || [])
+    .filter((md) => {
+      const d = String(md.date || '').trim();
+      return d >= startDate && d <= endDate;
+    })
+    .map((md) => md.debt_id)
+    .filter(Boolean);
+
   const schedule = includeSchedule
     ? (dataset.schedule || [])
         .filter((sc) => sc.date >= startDate && sc.date <= endDate)
@@ -4710,6 +4860,7 @@ export function computeResetTargetIds(
     monthly_dues,
     settlements,
     fund_ledger,
+    manual_debts,
     schedule,
     counts: {
       sessions: sessions.length,
@@ -4719,6 +4870,7 @@ export function computeResetTargetIds(
       monthly_dues: monthly_dues.length,
       settlements: settlements.length,
       fund_ledger: fund_ledger.length,
+      manual_debts: manual_debts.length,
       schedule: schedule.length,
     },
   };
@@ -4747,6 +4899,7 @@ export function planResetAccounting(
     monthly_dues: targets.monthly_dues,
     settlements: targets.settlements,
     fund_ledger: targets.fund_ledger,
+    manual_debts: targets.manual_debts,
   };
   if (payload.includeSchedule && targets.schedule.length > 0) {
     deletes.schedule = targets.schedule;
@@ -4918,4 +5071,598 @@ export function planResetAccounting(
       openingMonth,
     },
   };
+}
+
+// ============================================================================
+// PER-USER DEBT EDITING & MANUAL DEBT RECONCILIATION (KHỚP EXCEL)
+// ============================================================================
+
+function mapManualDebtFundCategory(
+  fundId: FundAccountId,
+  isRefund: boolean
+): FundTransactionCategory {
+  switch (fundId) {
+    case 'RESERVE_FUND':
+      return isRefund ? 'OTHER' : 'RESERVE_TOPUP';
+    case 'DEPOSIT_FUND':
+      return isRefund ? 'MEMBER_DEPOSIT_REFUND' : 'MEMBER_DEPOSIT';
+    case 'SHUTTLE_INVENTORY':
+      return 'OTHER';
+    case 'DRINKING_EVENT_FUND':
+      return isRefund ? 'DRINKING_PARTY' : 'DRINKING_SURPLUS';
+    case 'OPERATING_FUND':
+    default:
+      return 'CUSTOM_MEMBER';
+  }
+}
+
+export function planUpsertManualDebt(
+  dataset: ClubDataset,
+  payload: UpsertManualDebtPayload,
+  editorEmail: string
+): BatchMutationPlan<{ debt: ManualDebt; debts: SeparatedDebtsData }> {
+  const now = nowIsoVN();
+  const membersMap = buildMembersMap(dataset.members);
+  const memberId = String(payload.memberId || '').trim();
+  const member = membersMap.get(memberId);
+  if (!member) {
+    throw new ApiClientError('NOT_FOUND', `Không tìm thấy thành viên ${memberId}.`, 404);
+  }
+
+  const title = String(payload.title || '').trim();
+  if (!title) {
+    throw new ApiClientError('BAD_REQUEST', 'Vui lòng nhập nội dung khoản nợ (nợ tiền gì).', 400);
+  }
+
+  const dateStr = String(payload.date || getTodayDateStr()).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    throw new ApiClientError('BAD_REQUEST', 'Ngày nợ phải đúng định dạng YYYY-MM-DD.', 400);
+  }
+
+  const amount = Math.round(Number(payload.amount) || 0);
+  if (amount <= 0) {
+    throw new ApiClientError('BAD_REQUEST', 'Số tiền phải lớn hơn 0.', 400);
+  }
+
+  const targetType: ManualDebtTargetType =
+    payload.targetType === 'MEMBER' ? 'MEMBER' : 'CLUB_FUND';
+
+  let fundId: FundAccountId | '' = '';
+  let creditorId = '';
+  let direction: ManualDebtDirection = 'DEBTOR_OWES';
+
+  if (targetType === 'CLUB_FUND') {
+    fundId = normalizeFundId(payload.fundId || 'OPERATING_FUND');
+    creditorId = String(
+      payload.creditorId || dataset.settings.treasurer_member_id || ''
+    ).trim();
+    if (creditorId && !membersMap.has(creditorId)) {
+      throw new ApiClientError('NOT_FOUND', `Không tìm thấy người nhận/thủ quỹ ${creditorId}.`, 404);
+    }
+    direction = payload.direction === 'CREDITOR_OWES' ? 'CREDITOR_OWES' : 'DEBTOR_OWES';
+  } else {
+    creditorId = String(payload.creditorId || '').trim();
+    if (!creditorId || !membersMap.has(creditorId)) {
+      throw new ApiClientError('BAD_REQUEST', 'Vui lòng chọn thành viên chủ nợ hợp lệ.', 400);
+    }
+    if (creditorId === memberId) {
+      throw new ApiClientError('BAD_REQUEST', 'Người nợ và người nhận không thể là cùng 1 người.', 400);
+    }
+    fundId = '';
+    direction = 'DEBTOR_OWES';
+  }
+
+  const existingId = String(payload.debtId || '').trim();
+  const existing = existingId
+    ? (dataset.manual_debts || []).find((d) => d.debt_id === existingId)
+    : undefined;
+  if (existing && existing.is_paid) {
+    throw new ApiClientError(
+      'BAD_REQUEST',
+      'Khoản nợ đã được thanh toán. Hãy hoàn tác thanh toán trước khi chỉnh sửa.',
+      400
+    );
+  }
+
+  const creditorName = creditorId
+    ? membersMap.get(creditorId)?.name || creditorId
+    : 'Thủ quỹ CLB';
+
+  const debt: ManualDebt = {
+    debt_id: existing?.debt_id || generateEntityId('MDB'),
+    date: dateStr,
+    member_id: memberId,
+    member_name: member.name,
+    title,
+    target_type: targetType,
+    fund_id: fundId,
+    creditor_id: creditorId,
+    creditor_name: creditorName,
+    direction,
+    amount,
+    is_paid: false,
+    paid_at: '',
+    settlement_id: '',
+    fund_ledger_entry_id: '',
+    note: String(payload.note || '').trim(),
+    created_by: existing?.created_by || editorEmail,
+    created_at: existing?.created_at || now,
+    updated_at: now,
+  };
+
+  const plan: BatchMutationPlan<{ debt: ManualDebt; debts: SeparatedDebtsData }> = {
+    upserts: {
+      manual_debts: [{ id: debt.debt_id, data: debt as unknown as Record<string, unknown> }],
+    },
+    deletes: {},
+    result: {
+      debt,
+      debts: {} as SeparatedDebtsData,
+    },
+  };
+  const nextDataset = applyMutationPlanToDataset(dataset, plan);
+  plan.result.debts = buildDebtsData(nextDataset);
+  return plan;
+}
+
+export function planMarkManualDebtPaid(
+  dataset: ClubDataset,
+  payload: MarkManualDebtPaidPayload,
+  editorEmail: string
+): BatchMutationPlan<{ debt: ManualDebt; debts: SeparatedDebtsData }> {
+  const debtId = String(payload.debtId || '').trim();
+  const debt = (dataset.manual_debts || []).find((d) => d.debt_id === debtId);
+  if (!debt) {
+    throw new ApiClientError('NOT_FOUND', `Không tìm thấy khoản nợ ${debtId}.`, 404);
+  }
+
+  const nextPaid = payload.isPaid ?? true;
+  const now = nowIsoVN();
+  const membersMap = buildMembersMap(dataset.members);
+  const upserts: Partial<Record<CollectionKey, MutationUpsertItem[]>> = {};
+  const deletes: Partial<Record<CollectionKey, string[]>> = {};
+  let nextDebt: ManualDebt;
+
+  if (nextPaid) {
+    if (debt.is_paid) {
+      throw new ApiClientError('CONFLICT_LOCK', 'Khoản nợ này đã được thanh toán trước đó.', 409);
+    }
+    const paidDateRaw = String(payload.paidDate || '').trim();
+    const paidDate = /^\d{4}-\d{2}-\d{2}$/.test(paidDateRaw) ? paidDateRaw : getTodayDateStr();
+    const settlementId = generateEntityId('SET');
+    const isRefund = debt.target_type === 'CLUB_FUND' && debt.direction === 'CREDITOR_OWES';
+    const treasurerId = String(dataset.settings.treasurer_member_id || '').trim();
+    const resolvedCreditorId = debt.creditor_id || treasurerId || debt.member_id;
+
+    const fromId = isRefund ? resolvedCreditorId : debt.member_id;
+    const toId = isRefund ? debt.member_id : resolvedCreditorId;
+    const fromName = membersMap.get(fromId)?.name || fromId;
+    const toName = membersMap.get(toId)?.name || toId;
+
+    const settlement: Settlement = {
+      settlement_id: settlementId,
+      from_member_id: fromId,
+      from_name: fromName,
+      to_member_id: toId,
+      to_name: toName,
+      amount: Math.round(Number(debt.amount) || 0),
+      settled_at: now,
+      method: payload.method || 'VIETQR',
+      category: debt.fund_id === 'DRINKING_EVENT_FUND' ? 'DRINKING' : 'BADMINTON',
+      source_attendance_ids: '',
+      source_ledger_ids: `MDB:${debt.debt_id}`,
+      is_reconciled: true,
+      transfer_content: '',
+      note: `[Khớp công nợ] ${debt.title}${debt.note ? ` — ${debt.note}` : ''}`,
+      confirmed_by: editorEmail,
+    };
+    upserts.settlements = [
+      { id: settlement.settlement_id, data: settlement as unknown as Record<string, unknown> },
+    ];
+
+    let ledgerEntryId = '';
+    if (debt.target_type === 'CLUB_FUND') {
+      const resolvedFundId = normalizeFundId(debt.fund_id || 'OPERATING_FUND');
+      ledgerEntryId = `FLG_MDB_${debt.debt_id}`;
+      const ledgerEntry: FundLedgerEntry = {
+        entry_id: ledgerEntryId,
+        date: paidDate,
+        month: paidDate.slice(0, 7),
+        fund_id: resolvedFundId,
+        entry_type: isRefund ? 'EXPENSE' : 'INCOME',
+        category: mapManualDebtFundCategory(resolvedFundId, isRefund),
+        amount: Math.round(Number(debt.amount) || 0),
+        transfer_group_id: '',
+        ref_month: paidDate.slice(0, 7),
+        member_id: debt.member_id,
+        note: `[Khớp công nợ] ${membersMap.get(debt.member_id)?.name || debt.member_id}: ${debt.title}${debt.note ? ` (${debt.note})` : ''}`,
+        created_by: editorEmail,
+        created_at: now,
+        updated_at: now,
+      };
+      upserts.fund_ledger = [
+        { id: ledgerEntry.entry_id, data: ledgerEntry as unknown as Record<string, unknown> },
+      ];
+    }
+
+    nextDebt = {
+      ...debt,
+      is_paid: true,
+      paid_at: now,
+      settlement_id: settlementId,
+      fund_ledger_entry_id: ledgerEntryId,
+      updated_at: now,
+    };
+    upserts.manual_debts = [
+      { id: nextDebt.debt_id, data: nextDebt as unknown as Record<string, unknown> },
+    ];
+  } else {
+    if (debt.settlement_id && dataset.settlements.some((s) => s.settlement_id === debt.settlement_id)) {
+      deletes.settlements = [debt.settlement_id];
+    }
+    const ledgerId = debt.fund_ledger_entry_id || `FLG_MDB_${debt.debt_id}`;
+    if ((dataset.fund_ledger || []).some((e) => e.entry_id === ledgerId)) {
+      deletes.fund_ledger = [ledgerId];
+    }
+    nextDebt = {
+      ...debt,
+      is_paid: false,
+      paid_at: '',
+      settlement_id: '',
+      fund_ledger_entry_id: '',
+      updated_at: now,
+    };
+    upserts.manual_debts = [
+      { id: nextDebt.debt_id, data: nextDebt as unknown as Record<string, unknown> },
+    ];
+  }
+
+  const plan: BatchMutationPlan<{ debt: ManualDebt; debts: SeparatedDebtsData }> = {
+    upserts,
+    deletes,
+    result: {
+      debt: nextDebt,
+      debts: {} as SeparatedDebtsData,
+    },
+  };
+  const nextDataset = applyMutationPlanToDataset(dataset, plan);
+  plan.result.debts = buildDebtsData(nextDataset);
+  return plan;
+}
+
+export function planDeleteManualDebt(
+  dataset: ClubDataset,
+  debtId: string
+): BatchMutationPlan<{ deletedDebtId: string; debts: SeparatedDebtsData }> {
+  const cleanId = String(debtId || '').trim();
+  const debt = (dataset.manual_debts || []).find((d) => d.debt_id === cleanId);
+  if (!debt) {
+    throw new ApiClientError('NOT_FOUND', `Không tìm thấy khoản nợ ${cleanId}.`, 404);
+  }
+
+  const deletes: Partial<Record<CollectionKey, string[]>> = {
+    manual_debts: [cleanId],
+  };
+  if (debt.settlement_id && dataset.settlements.some((s) => s.settlement_id === debt.settlement_id)) {
+    deletes.settlements = [debt.settlement_id];
+  }
+  const ledgerId = debt.fund_ledger_entry_id || `FLG_MDB_${cleanId}`;
+  if ((dataset.fund_ledger || []).some((e) => e.entry_id === ledgerId)) {
+    deletes.fund_ledger = [ledgerId];
+  }
+
+  const plan: BatchMutationPlan<{ deletedDebtId: string; debts: SeparatedDebtsData }> = {
+    upserts: {},
+    deletes,
+    result: {
+      deletedDebtId: cleanId,
+      debts: {} as SeparatedDebtsData,
+    },
+  };
+  const nextDataset = applyMutationPlanToDataset(dataset, plan);
+  plan.result.debts = buildDebtsData(nextDataset);
+  return plan;
+}
+
+function syncMonthlyBillTotalsFromDues(
+  dataset: ClubDataset,
+  targetMonth: string,
+  now: string
+): MonthlyBill | null {
+  const existingBill = dataset.monthly_bills.find((b) => b.month === targetMonth);
+  if (!existingBill) return null;
+
+  const monthDues = dataset.monthly_dues.filter((d) => d.month === targetMonth);
+  const billedTotal = monthDues.reduce(
+    (sum, d) => sum + Math.max(0, Math.round(Number(d.amount) || 0)),
+    0
+  );
+  const memberCount = monthDues.length;
+  const currentData = buildMonthlyBillData(dataset, targetMonth);
+
+  let hasCarryOutOverride = false;
+  if (existingBill.bill_detail) {
+    try {
+      const parsed = JSON.parse(existingBill.bill_detail) as MonthlyBillDetail;
+      hasCarryOutOverride =
+        parsed.carryOutOverride !== undefined &&
+        parsed.carryOutOverride !== null &&
+        Number.isFinite(Number(parsed.carryOutOverride));
+    } catch {
+      hasCarryOutOverride = false;
+    }
+  }
+
+  const nextCarryOut = hasCarryOutOverride
+    ? existingBill.carry_out
+    : currentData.bill.carry_in +
+      billedTotal +
+      currentData.bill.guest_income +
+      (currentData.bill.club_fund_shuttle_income || 0) +
+      (currentData.bill.fund_transactions_net || 0) -
+      currentData.bill.actual_cost -
+      (currentData.bill.refund_credits_total || 0) -
+      (currentData.bill.paid_from_fund_contribs_total || 0);
+
+  return stripTransientMonthlyBillFields({
+    ...existingBill,
+    member_count: memberCount,
+    billed_total: billedTotal,
+    carry_out: nextCarryOut,
+    updated_at: now,
+  });
+}
+
+export function planUpdateMonthlyDue(
+  dataset: ClubDataset,
+  payload: UpdateMonthlyDuePayload,
+  editorEmail: string
+): BatchMutationPlan<{ monthlyBill: MonthlyBillData; debts: SeparatedDebtsData }> {
+  const due = dataset.monthly_dues.find((d) => d.due_id === payload.dueId);
+  if (!due) {
+    throw new ApiClientError('NOT_FOUND', `Không tìm thấy khoản thu ${payload.dueId}.`, 404);
+  }
+  const nextAmount = Math.max(0, Math.round(Number(payload.amount) || 0));
+  const prevBase = Math.max(0, Math.round(Number(due.base_amount ?? due.amount) || 0));
+  const nextBase = nextAmount > prevBase ? nextAmount : prevBase;
+  const nextCredit = Math.max(0, nextBase - nextAmount);
+  const nextIssuedAt =
+    payload.issuedAt && /^\d{4}-\d{2}-\d{2}$/.test(payload.issuedAt.trim())
+      ? payload.issuedAt.trim()
+      : due.issued_at;
+  const now = nowIsoVN();
+  const nextPaid = payload.isPaid !== undefined ? Boolean(payload.isPaid) : due.is_paid;
+  const rawPaidAt = String(payload.paidAt || '').trim();
+  const normalizedPaidAt = /^\d{4}-\d{2}-\d{2}$/.test(rawPaidAt)
+    ? `${rawPaidAt}T12:00:00+07:00`
+    : rawPaidAt;
+
+  const updatedDue: MonthlyDue = {
+    ...due,
+    amount: nextAmount,
+    base_amount: nextBase,
+    credit_amount: nextCredit,
+    credit_note: payload.creditNote !== undefined ? String(payload.creditNote).trim() : due.credit_note,
+    ...(nextIssuedAt ? { issued_at: nextIssuedAt } : {}),
+    is_paid: nextPaid,
+    paid_at: nextPaid ? normalizedPaidAt || due.paid_at || now : '',
+    confirmed_by: nextPaid ? due.confirmed_by || editorEmail : '',
+  };
+
+  const draftDataset = applyMutationPlanToDataset(dataset, {
+    upserts: {
+      monthly_dues: [{ id: updatedDue.due_id, data: updatedDue as unknown as Record<string, unknown> }],
+    },
+    deletes: {},
+    result: null,
+  });
+  const syncedBill = syncMonthlyBillTotalsFromDues(draftDataset, due.month, now);
+
+  const upserts: Partial<Record<CollectionKey, MutationUpsertItem[]>> = {
+    monthly_dues: [{ id: updatedDue.due_id, data: updatedDue as unknown as Record<string, unknown> }],
+  };
+  if (syncedBill) {
+    upserts.monthly_bills = [
+      { id: syncedBill.month, data: syncedBill as unknown as Record<string, unknown> },
+    ];
+  }
+
+  const plan: BatchMutationPlan<{ monthlyBill: MonthlyBillData; debts: SeparatedDebtsData }> = {
+    upserts,
+    deletes: {},
+    result: {
+      monthlyBill: {} as MonthlyBillData,
+      debts: {} as SeparatedDebtsData,
+    },
+  };
+  const nextDataset = applyMutationPlanToDataset(dataset, plan);
+  plan.result = {
+    monthlyBill: buildMonthlyBillData(nextDataset, due.month),
+    debts: buildDebtsData(nextDataset),
+  };
+  return plan;
+}
+
+export function planDeleteMonthlyDue(
+  dataset: ClubDataset,
+  dueId: string
+): BatchMutationPlan<{
+  deletedDueId: string;
+  monthlyBill: MonthlyBillData;
+  debts: SeparatedDebtsData;
+}> {
+  const due = dataset.monthly_dues.find((d) => d.due_id === dueId);
+  if (!due) {
+    throw new ApiClientError('NOT_FOUND', `Không tìm thấy khoản thu ${dueId}.`, 404);
+  }
+  const now = nowIsoVN();
+  const draftDataset = applyMutationPlanToDataset(dataset, {
+    upserts: {},
+    deletes: { monthly_dues: [dueId] },
+    result: null,
+  });
+  const syncedBill = syncMonthlyBillTotalsFromDues(draftDataset, due.month, now);
+
+  const upserts: Partial<Record<CollectionKey, MutationUpsertItem[]>> = {};
+  if (syncedBill) {
+    upserts.monthly_bills = [
+      { id: syncedBill.month, data: syncedBill as unknown as Record<string, unknown> },
+    ];
+  }
+
+  const plan: BatchMutationPlan<{
+    deletedDueId: string;
+    monthlyBill: MonthlyBillData;
+    debts: SeparatedDebtsData;
+  }> = {
+    upserts,
+    deletes: { monthly_dues: [dueId] },
+    result: {
+      deletedDueId: dueId,
+      monthlyBill: {} as MonthlyBillData,
+      debts: {} as SeparatedDebtsData,
+    },
+  };
+  const nextDataset = applyMutationPlanToDataset(dataset, plan);
+  plan.result = {
+    deletedDueId: dueId,
+    monthlyBill: buildMonthlyBillData(nextDataset, due.month),
+    debts: buildDebtsData(nextDataset),
+  };
+  return plan;
+}
+
+export function planUpdateAttendanceDebt(
+  dataset: ClubDataset,
+  payload: UpdateAttendanceDebtPayload
+): BatchMutationPlan<{ attendance: Attendance; debts: SeparatedDebtsData }> {
+  const attId = String(payload.attendanceId || '').trim();
+  const att = dataset.attendance.find((a) => a.attendance_id === attId);
+  if (!att) {
+    throw new ApiClientError('NOT_FOUND', `Không tìm thấy dòng công nợ ${attId}.`, 404);
+  }
+  if (att.settlement_id) {
+    throw new ApiClientError(
+      'BAD_REQUEST',
+      'Khoản này đã gắn với giao dịch thanh toán. Hãy hoàn tác gạch nợ trước khi chỉnh sửa.',
+      400
+    );
+  }
+
+  const membersMap = buildMembersMap(dataset.members);
+  const nextDate =
+    payload.sessionDate && /^\d{4}-\d{2}-\d{2}$/.test(payload.sessionDate.trim())
+      ? payload.sessionDate.trim()
+      : att.session_date;
+  const nextCreditorId =
+    payload.creditorId !== undefined ? String(payload.creditorId).trim() : att.creditor_id;
+  if (nextCreditorId && !membersMap.has(nextCreditorId)) {
+    throw new ApiClientError('NOT_FOUND', `Không tìm thấy chủ nợ ${nextCreditorId}.`, 404);
+  }
+  const nextCreditorName = nextCreditorId
+    ? membersMap.get(nextCreditorId)?.name || nextCreditorId
+    : att.creditor_name;
+  const nextNote = payload.note !== undefined ? String(payload.note).trim() : att.note;
+  const now = nowIsoVN();
+
+  const updatedRows: Attendance[] = [];
+  let updatedAtt: Attendance;
+
+  if (att.session_type === 'BADMINTON') {
+    const nextFee =
+      payload.feeAmount !== undefined
+        ? Math.max(0, Math.round(Number(payload.feeAmount) || 0))
+        : Math.round(Number(att.fee_amount) || 0);
+    const nextPaid = nextFee === 0;
+    updatedAtt = {
+      ...att,
+      session_date: nextDate,
+      creditor_id: nextCreditorId,
+      ...(nextCreditorName ? { creditor_name: nextCreditorName } : {}),
+      fee_amount: nextFee,
+      net_amount: nextPaid ? 0 : nextFee,
+      is_paid: nextPaid,
+      paid_at: nextPaid ? att.paid_at || now : '',
+      note: nextNote,
+    };
+    updatedRows.push(updatedAtt);
+  } else {
+    const oldNet = Math.round(Number(att.net_amount) || 0);
+    const nextFee =
+      payload.feeAmount !== undefined
+        ? Math.max(0, Math.round(Number(payload.feeAmount) || 0))
+        : Math.round(Number(att.fee_amount) || 0);
+    const nextContributed =
+      payload.contributedAmount !== undefined
+        ? Math.max(0, Math.round(Number(payload.contributedAmount) || 0))
+        : Math.round(Number(att.contributed_amount) || 0);
+    const nextNet =
+      payload.netAmount !== undefined
+        ? Math.round(Number(payload.netAmount) || 0)
+        : nextFee - nextContributed;
+    const nextPaid = nextNet === 0;
+
+    updatedAtt = {
+      ...att,
+      session_date: nextDate,
+      creditor_id: nextCreditorId,
+      ...(nextCreditorName ? { creditor_name: nextCreditorName } : {}),
+      fee_amount: nextFee,
+      contributed_amount: nextContributed,
+      net_amount: nextNet,
+      is_paid: nextPaid,
+      paid_at: nextPaid ? att.paid_at || now : '',
+      note: nextNote,
+    };
+    updatedRows.push(updatedAtt);
+
+    const delta = nextNet - oldNet;
+    if (payload.autoBalanceCreditor && delta !== 0) {
+      const sess = dataset.sessions.find((s) => s.session_id === att.session_id);
+      const preferredCreditor = nextCreditorId || sess?.payer_id || '';
+      const candidates = dataset.attendance
+        .filter(
+          (a) =>
+            a.session_id === att.session_id &&
+            a.attendance_id !== att.attendance_id &&
+            !a.settlement_id
+        )
+        .sort((a, b) => {
+          const aPref = a.member_id === preferredCreditor ? 0 : 1;
+          const bPref = b.member_id === preferredCreditor ? 0 : 1;
+          if (aPref !== bPref) return aPref - bPref;
+          return (Number(a.net_amount) || 0) - (Number(b.net_amount) || 0);
+        });
+      const counter = candidates[0];
+      if (counter) {
+        const counterNet = Math.round(Number(counter.net_amount) || 0) - delta;
+        const counterPaid = counterNet === 0;
+        const counterFee = Math.round(Number(counter.fee_amount) || 0);
+        updatedRows.push({
+          ...counter,
+          net_amount: counterNet,
+          contributed_amount: Math.max(0, counterFee - counterNet),
+          is_paid: counterPaid,
+          paid_at: counterPaid ? counter.paid_at || now : '',
+        });
+      }
+    }
+  }
+
+  const plan: BatchMutationPlan<{ attendance: Attendance; debts: SeparatedDebtsData }> = {
+    upserts: {
+      attendance: updatedRows.map((a) => ({
+        id: a.attendance_id,
+        data: a as unknown as Record<string, unknown>,
+      })),
+    },
+    deletes: {},
+    result: {
+      attendance: updatedAtt,
+      debts: {} as SeparatedDebtsData,
+    },
+  };
+  const nextDataset = applyMutationPlanToDataset(dataset, plan);
+  plan.result.debts = buildDebtsData(nextDataset);
+  return plan;
 }

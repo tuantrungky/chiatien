@@ -8,6 +8,7 @@
 import type {
   AllDataResponse,
   AllowedEmailRecord,
+  Attendance,
   BootstrapData,
   CloseMonthPayload,
   ClubInviteConfig,
@@ -20,7 +21,9 @@ import type {
   GuestStatsData,
   IssueMonthlyBillPayload,
   ManageEditorsPayload,
+  ManualDebt,
   MarkDuePaidPayload,
+  MarkManualDebtPaidPayload,
   Member,
   MemberPrivateRecord,
   MonthlyBillData,
@@ -30,16 +33,20 @@ import type {
   ResetAccountingResult,
   SaveMonthlyContributionsPayload,
   SaveMonthlyFundTransactionsPayload,
+  ScheduleBundleData,
   ScheduleData,
   SeparatedDebtsData,
   Session,
   SessionDetailData,
   SettingsMap,
   TransferFundsPayload,
+  UpdateAttendanceDebtPayload,
   UpdateMonthlyBillChecklistPayload,
+  UpdateMonthlyDuePayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
+  UpsertManualDebtPayload,
   UpsertMemberPayload,
   VerifyEditorResponse,
 } from '../types';
@@ -129,6 +136,13 @@ export async function fetchBootstrap(): Promise<BootstrapData> {
   return (await resolveProvider()).fetchBootstrap();
 }
 
+export async function fetchScheduleBundle(
+  month: string,
+  options?: { includeSessions?: boolean }
+): Promise<ScheduleBundleData> {
+  return (await resolveProvider()).fetchScheduleBundle(month, options);
+}
+
 export async function fetchSessionDetail(sessionId: string): Promise<SessionDetailData> {
   return (await resolveProvider()).fetchSessionDetail(sessionId);
 }
@@ -169,6 +183,48 @@ export async function undoSettlement(
   settlementId: string
 ): Promise<{ undoneSettlementId: string; updatedDebts: SeparatedDebtsData }> {
   return (await resolveProvider()).undoSettlement(idToken, settlementId);
+}
+
+export async function upsertManualDebt(
+  idToken: string,
+  payload: UpsertManualDebtPayload
+): Promise<{ debt: ManualDebt; debts: SeparatedDebtsData }> {
+  return (await resolveProvider()).upsertManualDebt(idToken, payload);
+}
+
+export async function deleteManualDebt(
+  idToken: string,
+  debtId: string
+): Promise<{ deletedDebtId: string; debts: SeparatedDebtsData }> {
+  return (await resolveProvider()).deleteManualDebt(idToken, debtId);
+}
+
+export async function markManualDebtPaid(
+  idToken: string,
+  payload: MarkManualDebtPaidPayload
+): Promise<{ debt: ManualDebt; debts: SeparatedDebtsData }> {
+  return (await resolveProvider()).markManualDebtPaid(idToken, payload);
+}
+
+export async function updateMonthlyDue(
+  idToken: string,
+  payload: UpdateMonthlyDuePayload
+): Promise<{ monthlyBill: MonthlyBillData; debts: SeparatedDebtsData }> {
+  return (await resolveProvider()).updateMonthlyDue(idToken, payload);
+}
+
+export async function deleteMonthlyDue(
+  idToken: string,
+  dueId: string
+): Promise<{ deletedDueId: string; monthlyBill: MonthlyBillData; debts: SeparatedDebtsData }> {
+  return (await resolveProvider()).deleteMonthlyDue(idToken, dueId);
+}
+
+export async function updateAttendanceDebt(
+  idToken: string,
+  payload: UpdateAttendanceDebtPayload
+): Promise<{ attendance: Attendance; debts: SeparatedDebtsData }> {
+  return (await resolveProvider()).updateAttendanceDebt(idToken, payload);
 }
 
 export async function parseBillAI(

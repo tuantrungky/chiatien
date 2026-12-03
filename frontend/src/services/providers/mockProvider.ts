@@ -1,5 +1,6 @@
 import type {
   AllDataResponse,
+  Attendance,
   BootstrapData,
   CloseMonthPayload,
   ConfirmPaymentPayload,
@@ -11,7 +12,9 @@ import type {
   GuestStatsData,
   IssueMonthlyBillPayload,
   ManageEditorsPayload,
+  ManualDebt,
   MarkDuePaidPayload,
+  MarkManualDebtPaidPayload,
   Member,
   MemberPrivateRecord,
   MonthlyBillData,
@@ -21,16 +24,20 @@ import type {
   ResetAccountingResult,
   SaveMonthlyContributionsPayload,
   SaveMonthlyFundTransactionsPayload,
+  ScheduleBundleData,
   ScheduleData,
   SeparatedDebtsData,
   Session,
   SessionDetailData,
   SettingsMap,
   TransferFundsPayload,
+  UpdateAttendanceDebtPayload,
   UpdateMonthlyBillChecklistPayload,
+  UpdateMonthlyDuePayload,
   UpdateScheduleDayPayload,
   UpdateSessionPayload,
   UpdateSettingsPayload,
+  UpsertManualDebtPayload,
   UpsertMemberPayload,
   VerifyEditorResponse,
 } from '../../types';
@@ -41,27 +48,34 @@ import {
   buildDebtsData,
   buildGuestStatsData,
   buildMonthlyBillData,
+  buildScheduleBundleData,
   buildScheduleData,
   buildSessionDetail,
   planCloseMonth,
   planConfirmPayment,
   planCreateSession,
   planDeleteFundLedgerEntry,
+  planDeleteManualDebt,
+  planDeleteMonthlyDue,
   planDeleteSession,
   planGenerateSchedule,
   planIssueMonthlyBill,
   planLinkMemberEmail,
   planManageEditors,
   planMarkDuePaid,
+  planMarkManualDebtPaid,
   planResetAccounting,
   planSaveMonthlyContributions,
   planSaveMonthlyFundTransactions,
   planTransferBetweenFunds,
   planUndoSettlement,
+  planUpdateAttendanceDebt,
   planUpdateMonthlyBillChecklist,
+  planUpdateMonthlyDue,
   planUpdateScheduleDay,
   planUpdateSession,
   planUpdateSettings,
+  planUpsertManualDebt,
   planUpsertMember,
 } from '../domainEngine';
 import {
@@ -110,6 +124,7 @@ function buildInitialMockDataset(): ClubDataset {
     monthly_dues: structuredClone(initialMockMonthlyDues),
     settlements: structuredClone(initialMockSettlements),
     fund_ledger: structuredClone(initialMockFundLedger),
+    manual_debts: [],
     editors: structuredClone(initialMockEditors),
   };
 }
@@ -132,7 +147,26 @@ function resolveMockActor(idToken: string): { email: string; role: 'ADMIN' | 'ED
   if (idToken === 'MOCK_MEMBER_ID_TOKEN') {
     return { email: 'member.demo@example.com', role: 'MEMBER' };
   }
+  if (idToken === 'MOCK_EDITOR_ID_TOKEN') {
+    return { email: 'editor.demo@example.com', role: 'EDITOR' };
+  }
   return { email: 'admin.demo@example.com', role: 'ADMIN' };
+}
+
+function assertMockAdmin(idToken: string): { email: string; role: 'ADMIN' } {
+  const actor = resolveMockActor(idToken);
+  if (actor.role !== 'ADMIN') {
+    throw new Error('FORBIDDEN: Chỉ ADMIN mới có quyền thao tác module này.');
+  }
+  return { email: actor.email, role: 'ADMIN' };
+}
+
+function assertMockScheduleEditor(idToken: string): { email: string; role: 'ADMIN' | 'EDITOR' } {
+  const actor = resolveMockActor(idToken);
+  if (actor.role !== 'ADMIN' && actor.role !== 'EDITOR') {
+    throw new Error('FORBIDDEN: Chỉ Editor hoặc Admin mới được chỉnh sửa lịch.');
+  }
+  return { email: actor.email, role: actor.role };
 }
 
 export const mockProvider: DataProvider = {
@@ -153,6 +187,20 @@ export const mockProvider: DataProvider = {
     return mockDelay({
       settings: { ...mockDataset.settings },
       members: toPublicMembers(mockDataset.members, mockDataset.members_private),
+    });
+  },
+
+  fetchScheduleBundle(
+    month: string,
+    options?: { includeSessions?: boolean }
+  ): Promise<ScheduleBundleData> {
+    const res = buildScheduleBundleData(mockDataset, month, Boolean(options?.includeSessions));
+    return mockDelay({
+      ...res,
+      bootstrap: {
+        ...res.bootstrap,
+        members: toPublicMembers(res.bootstrap.members, mockDataset.members_private),
+      },
     });
   },
 
@@ -194,6 +242,17 @@ export const mockProvider: DataProvider = {
         linkedMemberId: linked?.member_id,
       });
     }
+    if (idToken === 'MOCK_EDITOR_ID_TOKEN') {
+      return mockDelay({
+        authorized: true,
+        isEditor: true,
+        isClubMember: true,
+        email: 'editor.demo@example.com',
+        name: 'Biên tập Lịch (Mock)',
+        role: 'EDITOR',
+        linkedMemberId: 'MEM_003',
+      });
+    }
     return mockDelay({
       authorized: true,
       isEditor: true,
@@ -230,57 +289,122 @@ export const mockProvider: DataProvider = {
   },
 
   createSession(idToken: string, payload: CreateSessionPayload): Promise<CreateSessionResponse> {
-    const actor = resolveMockActor(idToken);
+    const actor = assertMockScheduleEditor(idToken);
     const plan = planCreateSession(mockDataset, payload, actor.email);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('createSession', plan.result);
   },
 
-  updateSession(_idToken: string, payload: UpdateSessionPayload): Promise<{ session: Session }> {
+  updateSession(idToken: string, payload: UpdateSessionPayload): Promise<{ session: Session }> {
+    assertMockScheduleEditor(idToken);
     const plan = planUpdateSession(mockDataset, payload);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('updateSession', plan.result);
   },
 
-  deleteSession(_idToken: string, sessionId: string): Promise<{ deletedSessionId: string }> {
+  deleteSession(idToken: string, sessionId: string): Promise<{ deletedSessionId: string }> {
+    assertMockAdmin(idToken);
     const plan = planDeleteSession(mockDataset, sessionId);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('deleteSession', plan.result);
   },
 
   confirmPayment(idToken: string, payload: ConfirmPaymentPayload): Promise<ConfirmPaymentResponse> {
-    const actor = resolveMockActor(idToken);
+    const actor = assertMockAdmin(idToken);
     const plan = planConfirmPayment(mockDataset, payload, actor.email);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('confirmPayment', plan.result);
   },
 
   undoSettlement(
-    _idToken: string,
+    idToken: string,
     settlementId: string
   ): Promise<{ undoneSettlementId: string; updatedDebts: SeparatedDebtsData }> {
+    assertMockAdmin(idToken);
     const plan = planUndoSettlement(mockDataset, settlementId);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('undoSettlement', plan.result);
   },
 
-  generateSchedule(_idToken: string, payload: GenerateSchedulePayload): Promise<ScheduleData> {
+  upsertManualDebt(
+    idToken: string,
+    payload: UpsertManualDebtPayload
+  ): Promise<{ debt: ManualDebt; debts: SeparatedDebtsData }> {
+    const actor = assertMockAdmin(idToken);
+    const plan = planUpsertManualDebt(mockDataset, payload, actor.email);
+    mockDataset = applyMutationPlanToDataset(mockDataset, plan);
+    return mockWriteDelay('upsertManualDebt', plan.result);
+  },
+
+  deleteManualDebt(
+    idToken: string,
+    debtId: string
+  ): Promise<{ deletedDebtId: string; debts: SeparatedDebtsData }> {
+    assertMockAdmin(idToken);
+    const plan = planDeleteManualDebt(mockDataset, debtId);
+    mockDataset = applyMutationPlanToDataset(mockDataset, plan);
+    return mockWriteDelay('deleteManualDebt', plan.result);
+  },
+
+  markManualDebtPaid(
+    idToken: string,
+    payload: MarkManualDebtPaidPayload
+  ): Promise<{ debt: ManualDebt; debts: SeparatedDebtsData }> {
+    const actor = assertMockAdmin(idToken);
+    const plan = planMarkManualDebtPaid(mockDataset, payload, actor.email);
+    mockDataset = applyMutationPlanToDataset(mockDataset, plan);
+    return mockWriteDelay('markManualDebtPaid', plan.result);
+  },
+
+  updateMonthlyDue(
+    idToken: string,
+    payload: UpdateMonthlyDuePayload
+  ): Promise<{ monthlyBill: MonthlyBillData; debts: SeparatedDebtsData }> {
+    const actor = assertMockAdmin(idToken);
+    const plan = planUpdateMonthlyDue(mockDataset, payload, actor.email);
+    mockDataset = applyMutationPlanToDataset(mockDataset, plan);
+    return mockWriteDelay('updateMonthlyDue', plan.result);
+  },
+
+  deleteMonthlyDue(
+    idToken: string,
+    dueId: string
+  ): Promise<{ deletedDueId: string; monthlyBill: MonthlyBillData; debts: SeparatedDebtsData }> {
+    assertMockAdmin(idToken);
+    const plan = planDeleteMonthlyDue(mockDataset, dueId);
+    mockDataset = applyMutationPlanToDataset(mockDataset, plan);
+    return mockWriteDelay('deleteMonthlyDue', plan.result);
+  },
+
+  updateAttendanceDebt(
+    idToken: string,
+    payload: UpdateAttendanceDebtPayload
+  ): Promise<{ attendance: Attendance; debts: SeparatedDebtsData }> {
+    assertMockAdmin(idToken);
+    const plan = planUpdateAttendanceDebt(mockDataset, payload);
+    mockDataset = applyMutationPlanToDataset(mockDataset, plan);
+    return mockWriteDelay('updateAttendanceDebt', plan.result);
+  },
+
+  generateSchedule(idToken: string, payload: GenerateSchedulePayload): Promise<ScheduleData> {
+    assertMockScheduleEditor(idToken);
     const plan = planGenerateSchedule(mockDataset, payload);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('generateSchedule', plan.result);
   },
 
   updateScheduleDay(
-    _idToken: string,
+    idToken: string,
     payload: UpdateScheduleDayPayload
   ): Promise<{ schedule?: ScheduleData; deletedPlanId?: string }> {
+    assertMockScheduleEditor(idToken);
     const plan = planUpdateScheduleDay(mockDataset, payload);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('updateScheduleDay', plan.result);
   },
 
   issueMonthlyBill(idToken: string, payload: IssueMonthlyBillPayload): Promise<MonthlyBillData> {
-    const actor = resolveMockActor(idToken);
+    const actor = assertMockAdmin(idToken);
     const plan = planIssueMonthlyBill(mockDataset, payload, actor.email);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('issueMonthlyBill', plan.result);
@@ -290,7 +414,7 @@ export const mockProvider: DataProvider = {
     idToken: string,
     payload: SaveMonthlyContributionsPayload
   ): Promise<MonthlyBillData> {
-    const actor = resolveMockActor(idToken);
+    const actor = assertMockAdmin(idToken);
     const plan = planSaveMonthlyContributions(mockDataset, payload, actor.email);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('saveMonthlyContributions', plan.result);
@@ -300,7 +424,7 @@ export const mockProvider: DataProvider = {
     idToken: string,
     payload: SaveMonthlyFundTransactionsPayload
   ): Promise<MonthlyBillData> {
-    const actor = resolveMockActor(idToken);
+    const actor = assertMockAdmin(idToken);
     const plan = planSaveMonthlyFundTransactions(mockDataset, payload, actor.email);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('saveMonthlyFundTransactions', plan.result);
@@ -310,17 +434,18 @@ export const mockProvider: DataProvider = {
     idToken: string,
     payload: TransferFundsPayload
   ): Promise<MonthlyBillData> {
-    const actor = resolveMockActor(idToken);
+    const actor = assertMockAdmin(idToken);
     const plan = planTransferBetweenFunds(mockDataset, payload, actor.email);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('transferBetweenFunds', plan.result);
   },
 
   deleteFundLedgerEntry(
-    _idToken: string,
+    idToken: string,
     entryId: string,
     month?: string
   ): Promise<MonthlyBillData> {
+    assertMockAdmin(idToken);
     const plan = planDeleteFundLedgerEntry(mockDataset, entryId, month);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('deleteFundLedgerEntry', plan.result);
@@ -330,14 +455,14 @@ export const mockProvider: DataProvider = {
     idToken: string,
     payload: MarkDuePaidPayload
   ): Promise<{ monthlyBill: MonthlyBillData; debts: SeparatedDebtsData }> {
-    const actor = resolveMockActor(idToken);
+    const actor = assertMockAdmin(idToken);
     const plan = planMarkDuePaid(mockDataset, payload, actor.email);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('markDuePaid', plan.result);
   },
 
   closeMonth(idToken: string, payload: CloseMonthPayload): Promise<MonthlyBillData> {
-    const actor = resolveMockActor(idToken);
+    const actor = assertMockAdmin(idToken);
     const plan = planCloseMonth(mockDataset, payload, actor.email);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('closeMonth', plan.result);
@@ -347,30 +472,33 @@ export const mockProvider: DataProvider = {
     idToken: string,
     payload: UpdateMonthlyBillChecklistPayload
   ): Promise<MonthlyBillData> {
-    const actor = resolveMockActor(idToken);
+    const actor = assertMockAdmin(idToken);
     const plan = planUpdateMonthlyBillChecklist(mockDataset, payload, actor.email);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('updateMonthlyBillChecklist', plan.result);
   },
 
-  upsertMember(_idToken: string, payload: UpsertMemberPayload): Promise<{ member: Member }> {
+  upsertMember(idToken: string, payload: UpsertMemberPayload): Promise<{ member: Member }> {
+    assertMockAdmin(idToken);
     const plan = planUpsertMember(mockDataset, payload);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('upsertMember', plan.result);
   },
 
-  fetchMembersPrivate(_idToken: string): Promise<MemberPrivateRecord[]> {
+  fetchMembersPrivate(idToken: string): Promise<MemberPrivateRecord[]> {
+    assertMockAdmin(idToken);
     return mockDelay(structuredClone(mockDataset.members_private || []));
   },
 
   updateSettings(idToken: string, payload: UpdateSettingsPayload): Promise<{ settings: SettingsMap }> {
-    const actor = resolveMockActor(idToken);
+    const actor = assertMockAdmin(idToken);
     const plan = planUpdateSettings(mockDataset, payload, actor.email);
     mockDataset = applyMutationPlanToDataset(mockDataset, plan);
     return mockWriteDelay('updateSettings', plan.result);
   },
 
-  fetchEditors(_idToken: string): Promise<Editor[]> {
+  fetchEditors(idToken: string): Promise<Editor[]> {
+    assertMockAdmin(idToken);
     return mockDelay([...mockDataset.editors]);
   },
 

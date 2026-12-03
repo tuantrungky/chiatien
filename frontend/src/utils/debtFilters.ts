@@ -2,6 +2,7 @@ import type {
   BadmintonAdhocDueItem,
   BadmintonGuestDueItem,
   BadmintonMonthlyDueItem,
+  ManualDebtItem,
   Member,
   SeparatedDebtsData,
   SimplifiedDebtResult,
@@ -9,7 +10,7 @@ import type {
 } from '../types';
 import { formatDateVN } from './dateFilters';
 
-export type DebtSourceFilter = 'ALL' | 'FIXED' | 'ADHOC' | 'GUEST' | 'DRINKING';
+export type DebtSourceFilter = 'ALL' | 'FIXED' | 'ADHOC' | 'GUEST' | 'DRINKING' | 'MANUAL';
 
 export interface DebtFilterState {
   searchName: string;
@@ -44,6 +45,7 @@ export interface DebtCategoryCounts {
   adhoc: number;
   guest: number;
   drinking: number;
+  manual: number;
 }
 
 export interface FilterDebtsInput {
@@ -61,13 +63,16 @@ export interface FilterDebtsResult {
   guestDues: BadmintonGuestDueItem[];
   adhocDues: BadmintonAdhocDueItem[];
   drinkingTransfers: SimplifiedTransferDetail[];
+  manualDebts: ManualDebtItem[];
   categoryCounts: DebtCategoryCounts;
   totalFilteredCount: number;
   totalUnfilteredCount: number;
   filteredBadmintonTotal: number;
   filteredDrinkingTotal: number;
+  filteredManualTotal: number;
   showBadmintonSection: boolean;
   showDrinkingSection: boolean;
+  showManualSection: boolean;
 }
 
 /**
@@ -139,6 +144,11 @@ export function extractCollectorOptions(
       tr.toMember.member_id === treasurerId
     );
   }
+  for (const md of debts?.manual?.items || []) {
+    const cId = md.creditor_id || treasurerId;
+    const cName = md.creditor_name || treasurerName;
+    upsert(cId, cName, cId === treasurerId);
+  }
 
   return Array.from(map.values()).sort((a, b) => {
     if (Boolean(a.isTreasurer) !== Boolean(b.isTreasurer)) {
@@ -184,6 +194,13 @@ export function extractDateOptions(
         seenDatesInTransfer.add(day);
         dayMap.set(day, (dayMap.get(day) || 0) + 1);
       }
+    }
+  }
+
+  for (const md of debts?.manual?.items || []) {
+    const day = String(md.date || '').slice(0, 10);
+    if (day) {
+      dayMap.set(day, (dayMap.get(day) || 0) + 1);
     }
   }
 
@@ -251,9 +268,10 @@ export function filterDebts({
   const allGuest = debts?.badminton.guestDues || [];
   const allAdhoc = debts?.badminton.adhocDues || [];
   const allDrinking = simplifiedDrinkingDebts.transfers;
+  const allManual = debts?.manual?.items || [];
 
   const totalUnfilteredCount =
-    allMonthly.length + allGuest.length + allAdhoc.length + allDrinking.length;
+    allMonthly.length + allGuest.length + allAdhoc.length + allDrinking.length + allManual.length;
 
   const baseMonthly = allMonthly.filter((d) => {
     if (mineActive && d.member_id !== myMemberId) return false;
@@ -326,18 +344,47 @@ export function filterDebts({
     return true;
   });
 
+  const baseManual = allManual.filter((md) => {
+    if (mineActive && md.member_id !== myMemberId && md.creditor_id !== myMemberId) return false;
+    if (
+      queryNorm &&
+      !matchesMemberSearch(queryNorm, md.member_id, md.member_name, membersMap) &&
+      !normalizeViText(md.title || '').includes(queryNorm)
+    ) {
+      return false;
+    }
+    const cId = md.creditor_id || treasurerId;
+    if (collectorId && cId !== collectorId) return false;
+    if (dateFilter) {
+      const day = String(md.date || '').slice(0, 10);
+      if (isMonthFilter) {
+        if (day.slice(0, 7) !== monthVal) return false;
+      } else if (day !== dateFilter) {
+        return false;
+      }
+    }
+    return true;
+  });
+
   const categoryCounts: DebtCategoryCounts = {
-    all: baseMonthly.length + baseGuest.length + baseAdhoc.length + baseDrinking.length,
+    all:
+      baseMonthly.length +
+      baseGuest.length +
+      baseAdhoc.length +
+      baseDrinking.length +
+      baseManual.length,
     fixed: baseMonthly.length + baseGuest.length,
     adhoc: baseAdhoc.length,
     guest: baseGuest.length,
     drinking: baseDrinking.length,
+    manual: baseManual.length,
   };
 
   let monthlyDues: BadmintonMonthlyDueItem[] = [];
   let guestDues: BadmintonGuestDueItem[] = [];
   let adhocDues: BadmintonAdhocDueItem[] = [];
   let drinkingTransfers: SimplifiedTransferDetail[] = [];
+  let manualDebts: ManualDebtItem[] = [];
 
   switch (filters.sourceFilter) {
     case 'FIXED':
@@ -353,12 +400,16 @@ export function filterDebts({
     case 'DRINKING':
       drinkingTransfers = baseDrinking;
       break;
+    case 'MANUAL':
+      manualDebts = baseManual;
+      break;
     case 'ALL':
     default:
       monthlyDues = baseMonthly;
       guestDues = baseGuest;
       adhocDues = baseAdhoc;
       drinkingTransfers = baseDrinking;
+      manualDebts = baseManual;
       break;
   }
 
@@ -368,21 +419,34 @@ export function filterDebts({
     adhocDues.reduce((s, a) => s + a.amount, 0);
 
   const filteredDrinkingTotal = drinkingTransfers.reduce((s, tr) => s + tr.amount, 0);
+  const filteredManualTotal = manualDebts.reduce(
+    (s, md) => s + (md.target_type === 'CLUB_FUND' && md.direction === 'CREDITOR_OWES' ? 0 : md.amount),
+    0
+  );
 
   const totalFilteredCount =
-    monthlyDues.length + guestDues.length + adhocDues.length + drinkingTransfers.length;
+    monthlyDues.length +
+    guestDues.length +
+    adhocDues.length +
+    drinkingTransfers.length +
+    manualDebts.length;
 
   return {
     monthlyDues,
     guestDues,
     adhocDues,
     drinkingTransfers,
+    manualDebts,
     categoryCounts,
     totalFilteredCount,
     totalUnfilteredCount,
     filteredBadmintonTotal,
     filteredDrinkingTotal,
-    showBadmintonSection: filters.sourceFilter !== 'DRINKING',
+    filteredManualTotal,
+    showBadmintonSection: filters.sourceFilter !== 'DRINKING' && filters.sourceFilter !== 'MANUAL',
     showDrinkingSection: filters.sourceFilter === 'ALL' || filters.sourceFilter === 'DRINKING',
+    showManualSection:
+      filters.sourceFilter === 'MANUAL' ||
+      (filters.sourceFilter === 'ALL' && allManual.length > 0),
   };
 }

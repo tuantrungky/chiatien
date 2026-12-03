@@ -48,6 +48,7 @@ interface AuthContextValue {
   loginWithIdToken: (credential: string, silent?: boolean) => Promise<boolean>;
   loginWithFirebase: () => Promise<boolean>;
   loginMockEditor: () => Promise<boolean>;
+  loginMockScheduleEditor: () => Promise<boolean>;
   loginMockMember: () => Promise<boolean>;
   getFreshIdToken: () => Promise<string | null>;
   logout: () => void;
@@ -167,8 +168,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
       if (!silent) {
         const verifiedIsClubMember = Boolean(verifiedIsEditor || verified.isClubMember);
-        if (verifiedIsEditor) {
-          toast.success(`Đã đăng nhập Editor (${verified.name})`);
+        if (verified.role === 'ADMIN') {
+          toast.success(`Đã đăng nhập Admin (${verified.name})`);
+        } else if (verifiedIsEditor) {
+          toast.success(`Đã đăng nhập Editor Lịch (${verified.name})`);
         } else if (verifiedIsClubMember) {
           toast.success(`Đã đăng nhập Thành viên (${verified.name})`);
         } else {
@@ -344,6 +347,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return loginWithIdToken('MOCK_ADMIN_ID_TOKEN');
   }, [loginWithIdToken]);
 
+  const loginMockScheduleEditor = useCallback(async (): Promise<boolean> => {
+    if (!isMockMode()) return false;
+    return loginWithIdToken('MOCK_EDITOR_ID_TOKEN');
+  }, [loginWithIdToken]);
+
   const loginMockMember = useCallback(async (): Promise<boolean> => {
     if (!isMockMode()) return false;
     return loginWithIdToken('MOCK_MEMBER_ID_TOKEN');
@@ -500,10 +508,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const isClubMember = Boolean(
     isMockMode() || isEditor || (isLoggedIn && session?.editor?.isClubMember === true)
   );
+  const isAdmin = Boolean(isEditor && session?.editor?.role === 'ADMIN');
   const needsMemberLink = Boolean(
     isLoggedIn &&
-      isClubMember &&
-      !isEditor &&
+      isAdmin &&
       !session?.editor?.linkedMemberId &&
       !dismissedMemberLink
   );
@@ -517,7 +525,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         authReady,
         isLoggedIn,
         isEditor,
-        isAdmin: session?.editor?.role === 'ADMIN',
+        isAdmin,
         isClubMember,
         usesFirebaseAuth,
         myMemberId,
@@ -535,6 +543,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         loginWithIdToken,
         loginWithFirebase,
         loginMockEditor,
+        loginMockScheduleEditor,
         loginMockMember,
         getFreshIdToken,
         logout,

@@ -32,6 +32,12 @@ const ACTION_VERBS: Record<string, string> = {
   upsertMember: 'Đang lưu thông tin thành viên lên',
   updateSettings: 'Đang lưu cài đặt CLB lên',
   manageEditors: 'Đang cập nhật quyền Editor lên',
+  upsertManualDebt: 'Đang lưu khoản nợ tùy chỉnh lên',
+  deleteManualDebt: 'Đang xóa khoản nợ tùy chỉnh khỏi',
+  markManualDebtPaid: 'Đang cập nhật thanh toán khoản nợ lên',
+  updateMonthlyDue: 'Đang chỉnh sửa khoản thu tháng trên',
+  deleteMonthlyDue: 'Đang xóa khoản thu tháng khỏi',
+  updateAttendanceDebt: 'Đang chỉnh sửa khoản nợ buổi chơi trên',
 };
 
 const FIXED_ACTION_LABELS: Record<string, string> = {

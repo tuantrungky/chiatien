@@ -46,6 +46,8 @@ export type FundTransactionCategory =
 export type PaymentMethod = 'VIETQR' | 'CASH' | 'BANK_TRANSFER';
 export type EditorRole = 'ADMIN' | 'EDITOR' | 'MEMBER';
 export type PeriodType = 'WEEK' | 'MONTH' | 'QUARTER' | 'YEAR' | 'ALL';
+export type ManualDebtTargetType = 'CLUB_FUND' | 'MEMBER';
+export type ManualDebtDirection = 'DEBTOR_OWES' | 'CREDITOR_OWES';
 
 // ============================================================================
 // 1. SCHEMA 10 BẢNG + VÙNG RIÊNG TƯ (MEMBERS_PRIVATE)
@@ -389,6 +391,46 @@ export interface Settlement {
   confirmed_by: string;
 }
 
+export interface ManualDebt {
+  debt_id: string;
+  date: string; // YYYY-MM-DD
+  member_id: string;
+  member_name?: string;
+  title: string;
+  target_type: ManualDebtTargetType;
+  fund_id: FundAccountId | '';
+  creditor_id: string;
+  creditor_name?: string;
+  direction: ManualDebtDirection;
+  amount: number;
+  is_paid: boolean;
+  paid_at: string;
+  settlement_id: string;
+  fund_ledger_entry_id: string;
+  note: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ManualDebtItem extends ManualDebt {
+  member_name: string;
+  creditor_name: string;
+  creditorBank: BankInfo | null;
+  memberBank: BankInfo | null;
+  transferContent: string;
+  vietQrUrl: string | null;
+}
+
+export interface ManualDebtsData {
+  items: ManualDebtItem[];
+  paidItems?: ManualDebtItem[];
+  totalMemberOwes: number;
+  totalFundRefunds: number;
+  totalClubFundOutstanding: number;
+  recentSettlements?: Settlement[];
+}
+
 export interface SettingRow {
   key: string;
   value: string;
@@ -502,6 +544,7 @@ export interface BadmintonMonthlyDueItem {
   issued_at?: string;
   is_paid: boolean;
   paid_at: string;
+  confirmed_by?: string;
   transferContent: string;
   vietQrUrl: string | null;
 }
@@ -538,6 +581,7 @@ export interface BadmintonDuesData {
   treasurerMemberId: string;
   treasurerBank: BankInfo | null;
   monthlyDues: BadmintonMonthlyDueItem[];
+  paidMonthlyDues?: BadmintonMonthlyDueItem[];
   guestDues: BadmintonGuestDueItem[];
   adhocDues: BadmintonAdhocDueItem[];
   totalMonthlyUnpaid: number;
@@ -578,6 +622,7 @@ export interface SeparatedDebtsData {
   treasurerMemberId: string;
   badminton: BadmintonDuesData;
   drinking: DrinkingDebtsData;
+  manual?: ManualDebtsData;
 }
 
 export interface DashboardData {
@@ -675,6 +720,12 @@ export interface GuestStatsData {
 export interface ScheduleData {
   month: string;
   days: ScheduleDay[];
+}
+
+export interface ScheduleBundleData {
+  bootstrap: BootstrapData;
+  schedule: ScheduleData;
+  sessions?: Session[];
 }
 
 export interface AllDataResponse {
@@ -983,4 +1034,44 @@ export interface ResetAccountingResult {
   deletedCounts: Record<string, number>;
   createdOpeningEntries: number;
   openingMonth?: string;
+}
+
+export interface UpsertManualDebtPayload {
+  debtId?: string;
+  date: string;
+  memberId: string;
+  title: string;
+  targetType: ManualDebtTargetType;
+  fundId?: FundAccountId | '';
+  creditorId?: string;
+  direction?: ManualDebtDirection;
+  amount: number;
+  note?: string;
+}
+
+export interface MarkManualDebtPaidPayload {
+  debtId: string;
+  isPaid?: boolean;
+  method?: PaymentMethod;
+  paidDate?: string;
+}
+
+export interface UpdateMonthlyDuePayload {
+  dueId: string;
+  amount: number;
+  issuedAt?: string;
+  creditNote?: string;
+  isPaid?: boolean;
+  paidAt?: string;
+}
+
+export interface UpdateAttendanceDebtPayload {
+  attendanceId: string;
+  feeAmount?: number;
+  contributedAmount?: number;
+  netAmount?: number;
+  sessionDate?: string;
+  creditorId?: string;
+  note?: string;
+  autoBalanceCreditor?: boolean;
 }

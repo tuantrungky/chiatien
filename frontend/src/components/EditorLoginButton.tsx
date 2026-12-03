@@ -38,6 +38,7 @@ export function GoogleSignInButtonBox({ onSuccess }: { onSuccess?: () => void })
     loginWithIdToken,
     loginWithFirebase,
     loginMockEditor,
+    loginMockScheduleEditor,
     loginMockMember,
     authLoading,
     authError,
@@ -156,7 +157,18 @@ export function GoogleSignInButtonBox({ onSuccess }: { onSuccess?: () => void })
                 className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-semibold shadow-xs transition cursor-pointer"
               >
                 <KeyRound className="w-4 h-4" />
-                <span>Đăng nhập Demo (Mock Admin)</span>
+                <span>Đăng nhập Demo (Admin — Toàn quyền)</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await loginMockScheduleEditor();
+                  if (ok && onSuccess) onSuccess();
+                }}
+                className="w-full inline-flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 text-xs font-semibold transition cursor-pointer"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>Đăng nhập Demo (Editor — Sửa lịch)</span>
               </button>
               <button
                 type="button"
@@ -167,7 +179,7 @@ export function GoogleSignInButtonBox({ onSuccess }: { onSuccess?: () => void })
                 className="w-full inline-flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-xs font-semibold transition cursor-pointer"
               >
                 <UserCheck className="w-4 h-4" />
-                <span>Đăng nhập Demo (Thành viên)</span>
+                <span>Đăng nhập Demo (Member — Chỉ xem lịch)</span>
               </button>
             </div>
           )}
@@ -182,6 +194,7 @@ export function EditorLoginButton() {
     editor,
     isLoggedIn,
     isEditor,
+    isAdmin,
     loginModalOpen,
     openLoginModal,
     closeLoginModal,
@@ -201,14 +214,24 @@ export function EditorLoginButton() {
     <>
       {isLoggedIn && editor ? (
         <div className="flex items-center gap-1.5">
-          {isEditor ? (
+          {isAdmin ? (
             <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-xs">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
               <span className="font-semibold text-emerald-800 max-w-[110px] truncate">
                 {editor.name}
               </span>
               <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-emerald-600 text-white">
-                {editor.role}
+                ADMIN
+              </span>
+            </div>
+          ) : isEditor ? (
+            <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-xs">
+              <ShieldCheck className="w-3.5 h-3.5 text-amber-600" />
+              <span className="font-semibold text-amber-900 max-w-[110px] truncate">
+                {editor.name}
+              </span>
+              <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-amber-600 text-white">
+                EDITOR
               </span>
             </div>
           ) : (

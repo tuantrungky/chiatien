@@ -6,23 +6,30 @@ import {
   buildDebtsData,
   buildGuestStatsData,
   buildMonthlyBillData,
+  buildScheduleBundleData,
   computeResetTargetIds,
   planCloseMonth,
   planConfirmPayment,
   planCreateSession,
   planDeleteFundLedgerEntry,
+  planDeleteManualDebt,
+  planDeleteMonthlyDue,
   planDeleteSession,
   planIssueMonthlyBill,
   planLinkMemberEmail,
   planManageEditors,
   planMarkDuePaid,
+  planMarkManualDebtPaid,
   planResetAccounting,
   planSaveMonthlyContributions,
   planSaveMonthlyFundTransactions,
   planTransferBetweenFunds,
   planUndoSettlement,
+  planUpdateAttendanceDebt,
   planUpdateMonthlyBillChecklist,
+  planUpdateMonthlyDue,
   planUpdateSession,
+  planUpsertManualDebt,
   planUpsertMember,
 } from './domainEngine';
 import {
@@ -1961,5 +1968,194 @@ describe('domainEngine - SheetService.gs Parity', () => {
       includeSchedule: true,
     });
     expect(monthTargets.monthly_bills).toContain(sampleMonth);
+  });
+
+  it('ManualDebt: không double-count tiền mặt khi chưa thu, ghi nhận sổ quỹ khi thu & hoàn tác sạch', () => {
+    let ds = createTestDataset();
+    ds.manual_debts = [];
+    const billBefore = buildMonthlyBillData(ds, '2026-11');
+    const netWorthBefore = billBefore.fundSummary!.totalClubNetWorth;
+    const cashBefore = billBefore.fundSummary!.expectedTreasurerBankCash;
+
+    // 1. Tạo khoản nợ tùy chỉnh vào Quỹ Vận hành CLB
+    const upsertPlan = planUpsertManualDebt(
+      ds,
+      {
+        date: '2026-11-28',
+        memberId: 'MEM_002',
+        title: 'Dư nợ Excel đầu kỳ',
+        targetType: 'CLUB_FUND',
+        fundId: 'OPERATING_FUND',
+        direction: 'DEBTOR_OWES',
+        amount: 120000,
+        note: 'Dòng 5 Excel',
+      },
+      'admin.demo@example.com'
+    );
+    ds = applyMutationPlanToDataset(ds, upsertPlan);
+
+    // Chưa thu -> không đổi expectedTreasurerBankCash, tăng receivables và net worth thêm 120k
+    const debtsAfterCreate = buildDebtsData(ds);
+    expect(debtsAfterCreate.manual?.items).toHaveLength(1);
+    expect(debtsAfterCreate.manual?.totalMemberOwes).toBe(120000);
+    const billAfterCreate = buildMonthlyBillData(ds, '2026-11');
+    expect(billAfterCreate.fundSummary!.expectedTreasurerBankCash).toBe(cashBefore);
+    expect(billAfterCreate.fundSummary!.totalClubNetWorth).toBe(netWorthBefore + 120000);
+
+    // 2. Đánh dấu đã thu -> tạo Settlement (MDB:) + FundLedgerEntry (FLG_MDB_), giữ nguyên totalClubNetWorth
+    const debtId = upsertPlan.result.debt.debt_id;
+    const payPlan = planMarkManualDebtPaid(
+      ds,
+      { debtId, isPaid: true, method: 'VIETQR', paidDate: '2026-11-29' },
+      'admin.demo@example.com'
+    );
+    ds = applyMutationPlanToDataset(ds, payPlan);
+
+    const billAfterPay = buildMonthlyBillData(ds, '2026-11');
+    expect(billAfterPay.fundSummary!.expectedTreasurerBankCash).toBe(cashBefore + 120000);
+    expect(billAfterPay.fundSummary!.totalClubNetWorth).toBe(netWorthBefore + 120000);
+    expect(buildDebtsData(ds).manual?.items).toHaveLength(0);
+    expect(buildDebtsData(ds).manual?.recentSettlements).toHaveLength(1);
+
+    // 3. Hoàn tác settlement -> xóa bút toán quỹ, trả về nợ chưa thu
+    const undoPlan = planUndoSettlement(ds, payPlan.result.debt.settlement_id);
+    ds = applyMutationPlanToDataset(ds, undoPlan);
+    expect(buildDebtsData(ds).manual?.items).toHaveLength(1);
+    expect(buildMonthlyBillData(ds, '2026-11').fundSummary!.expectedTreasurerBankCash).toBe(cashBefore);
+
+    // 4. Xóa khoản nợ thủ công
+    const delPlan = planDeleteManualDebt(ds, debtId);
+    ds = applyMutationPlanToDataset(ds, delPlan);
+    expect(ds.manual_debts).toHaveLength(0);
+  });
+
+  it('updateMonthlyDue, deleteMonthlyDue & updateAttendanceDebt cập nhật đúng số tiền và auto-balance', () => {
+    let ds = createTestDataset();
+    const firstDue = ds.monthly_dues.find((d) => !d.is_paid)!;
+    const updDuePlan = planUpdateMonthlyDue(
+      ds,
+      { dueId: firstDue.due_id, amount: firstDue.amount + 50000, creditNote: 'Khớp Excel' },
+      'admin.demo@example.com'
+    );
+    ds = applyMutationPlanToDataset(ds, updDuePlan);
+    expect(ds.monthly_dues.find((d) => d.due_id === firstDue.due_id)?.amount).toBe(
+      firstDue.amount + 50000
+    );
+
+    const drinkingSession = ds.sessions.find((s) => s.type === 'DRINKING')!;
+    const drinkingAtts = ds.attendance.filter(
+      (a) => a.session_id === drinkingSession.session_id && !a.is_paid
+    );
+    if (drinkingAtts.length >= 2) {
+      const targetAtt = drinkingAtts[0];
+      const updDrinkPlan = planUpdateAttendanceDebt(ds, {
+        attendanceId: targetAtt.attendance_id,
+        netAmount: (targetAtt.net_amount ?? 0) + 30000,
+        autoBalanceCreditor: true,
+      });
+      ds = applyMutationPlanToDataset(ds, updDrinkPlan);
+      const sumNet = ds.attendance
+        .filter((a) => a.session_id === drinkingSession.session_id)
+        .reduce((sum, a) => sum + (a.net_amount ?? 0), 0);
+      expect(sumNet).toBe(0);
+    }
+
+    const delDuePlan = planDeleteMonthlyDue(ds, firstDue.due_id);
+    ds = applyMutationPlanToDataset(ds, delDuePlan);
+    expect(ds.monthly_dues.some((d) => d.due_id === firstDue.due_id)).toBe(false);
+
+    // Kiểm tra buildScheduleBundleData cho MEMBER (không kèm sessions) vs EDITOR (kèm sessions)
+    const memberBundle = buildScheduleBundleData(ds, '2026-11', false);
+    expect(memberBundle.schedule.month).toBe('2026-11');
+    expect(memberBundle.bootstrap.members.length).toBeGreaterThan(0);
+    expect(memberBundle.sessions).toEqual([]);
+
+    const editorBundle = buildScheduleBundleData(ds, '2026-11', true);
+    expect(editorBundle.sessions!.length).toBe(ds.sessions.length);
+  });
+
+  it('buildDebtsData trả đầy đủ paidMonthlyDues, manual.paidItems, recentSettlements và sửa/hoàn tác paidAt cho cầu tháng', () => {
+    let ds = createTestDataset();
+    ds.manual_debts = [];
+
+    // Đảm bảo có ít nhất 1 cầu tháng đã đóng & test update paidAt / isPaid: false
+    const due = ds.monthly_dues[0];
+    const markPaidPlan = planMarkDuePaid(ds, { dueId: due.due_id, isPaid: true }, 'admin@test.com');
+    ds = applyMutationPlanToDataset(ds, markPaidPlan);
+
+    // Sửa trực tiếp số tiền và ngày đóng trên khoản đã đóng
+    const editPaidPlan = planUpdateMonthlyDue(
+      ds,
+      {
+        dueId: due.due_id,
+        amount: 275000,
+        paidAt: '2026-11-18',
+        creditNote: 'Đã điều chỉnh khớp Excel',
+      },
+      'admin@test.com'
+    );
+    ds = applyMutationPlanToDataset(ds, editPaidPlan);
+
+    // Thêm >30 settlement để kiểm tra không bị cắt .slice(0, 30)
+    const extraSettlements = Array.from({ length: 35 }, (_, idx) => ({
+      settlement_id: `SET_HIST_${idx}`,
+      from_member_id: 'MEM_002',
+      to_member_id: 'MEM_001',
+      amount: 10000 + idx * 1000,
+      settled_at: `2026-10-${String((idx % 28) + 1).padStart(2, '0')}T10:00:00+07:00`,
+      method: 'CASH' as const,
+      category: 'BADMINTON' as const,
+      source_attendance_ids: '',
+      source_ledger_ids: '',
+      is_reconciled: true,
+      transfer_content: '',
+      note: '',
+      confirmed_by: 'admin@test.com',
+    }));
+    ds.settlements = [...ds.settlements, ...extraSettlements];
+
+    // Thêm 1 manual debt đã thu để kiểm tra manual.paidItems
+    const mPlan = planUpsertManualDebt(
+      ds,
+      {
+        date: '2026-11-12',
+        memberId: 'MEM_002',
+        title: 'Bù tiền quỹ sân cũ',
+        targetType: 'CLUB_FUND',
+        fundId: 'OPERATING_FUND',
+        direction: 'DEBTOR_OWES',
+        amount: 60000,
+      },
+      'admin@test.com'
+    );
+    ds = applyMutationPlanToDataset(ds, mPlan);
+    ds = applyMutationPlanToDataset(
+      ds,
+      planMarkManualDebtPaid(
+        ds,
+        { debtId: mPlan.result.debt.debt_id, isPaid: true, method: 'CASH', paidDate: '2026-11-15' },
+        'admin@test.com'
+      )
+    );
+
+    const debts = buildDebtsData(ds);
+    const paidDueEntry = debts.badminton.paidMonthlyDues?.find((d) => d.due_id === due.due_id);
+    expect(paidDueEntry).toBeDefined();
+    expect(paidDueEntry?.amount).toBe(275000);
+    expect(paidDueEntry?.paid_at.startsWith('2026-11-18')).toBe(true);
+    expect(paidDueEntry?.credit_note).toBe('Đã điều chỉnh khớp Excel');
+    expect(debts.badminton.recentSettlements!.length).toBeGreaterThanOrEqual(35);
+    expect(debts.manual?.paidItems?.some((m) => m.debt_id === mPlan.result.debt.debt_id)).toBe(true);
+
+    // Hoàn tác cầu tháng đã đóng về chưa đóng
+    const undoPaidPlan = planUpdateMonthlyDue(
+      ds,
+      { dueId: due.due_id, amount: 275000, isPaid: false },
+      'admin@test.com'
+    );
+    ds = applyMutationPlanToDataset(ds, undoPaidPlan);
+    const debtsAfterUndo = buildDebtsData(ds);
+    expect(debtsAfterUndo.badminton.paidMonthlyDues?.some((d) => d.due_id === due.due_id)).toBe(false);
+    expect(debtsAfterUndo.badminton.monthlyDues.some((d) => d.due_id === due.due_id)).toBe(true);
   });
 });
