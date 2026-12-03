@@ -1,31 +1,35 @@
 # Báo cáo Rà soát Excel Thủ quỹ & Webapp Cầu lông Ăn nhậu
 
-> **Ngày lập:** 01/12/2026  
-> **Phạm vi:** Rà soát file `docs/reference/Nhom_cau_long_thu_quy.xlsx` và đối chiếu với logic Webapp (sau Đợt 1 & Đợt 3).
+> **Ngày lập:** 01/12/2026 *(Cập nhật trạng thái Webapp: **03/12/2026 — v5.1**)*  
+> **Phạm vi:** Rà soát file `docs/reference/Nhom_cau_long_thu_quy.xlsx` và đối chiếu với logic Webapp.
+
+> [!NOTE]
+> **Cập nhật 03/12/2026 (v4.3–v5.1):** Hai lỗi tính tiền trên Webapp nêu tại **Phần 4** bên dưới (*Cầu Quỹ nhóm trong buổi đánh lẻ `AD_HOC`* và *Người ứng tiền nhậu không tham gia ăn*) **đã được sửa và kiểm thử hoàn tất** trong mã nguồn. Ngoài ra Webapp đã bổ sung đầy đủ **Quản lý 5 Quỹ & Kho cầu FIFO**, **Quản lý công nợ khớp Excel (`Manual_Debts` & sửa trực tiếp `[1]–[3]`)**, **Đối soát gộp `1+2+3+4`**, **Lịch sử đóng tiền & Hoàn tác trực tiếp trong chi tiết buổi**, và **Xuất Excel 8 sheet CLB / 3 sheet cá nhân**. Các mục kiểm tra nội bộ trong file Excel ở Phần 2 & Phần 3 được giữ nguyên để Thủ quỹ đối chiếu sổ cũ.
 
 ---
 
 ## Tóm tắt 1 phút (Đọc trước khi đi sâu)
 
-- **Trên Webapp:** Đã xong toàn bộ **Đợt 1** (tách Người cũ/mới, Sổ Thu/Chi quỹ khác, Cầu Quỹ nhóm, Tiền mặt thực có, hoàn cầu từ Quỹ) và **Đợt 3** (gán cặp đôi/người đóng hộ, bảng Đối soát gộp `1+2+3` qua Thủ quỹ).
+- **Trên Webapp (tới v5.1):** Đã hoàn tất cả Đợt 1 (tách Người cũ/mới, Sổ Thu/Chi 5 Quỹ, Cầu Kho CLB/FIFO, Tiền mặt thực có, hoàn cầu từ Quỹ), Đợt 3 (gán cặp đôi `billing_payer_id`, bảng Đối soát gộp `1+2+3+4` qua Thủ quỹ), sửa xong 2 lỗi ở Phần 4, và bổ sung chỉnh nợ từng thành viên khớp Excel (`MemberDebtManagerModal`) + hoàn tác trực tiếp trong chi tiết buổi.
 - **Trong file Excel (`Nhom_cau_long_thu_quy.xlsx`):** Đã kiểm tra toàn bộ công thức từ Tháng 1 đến Tháng 12 — phát hiện một số ô bị gõ nhầm công thức, bỏ sót dòng thu, và **3 người lệch tổng tay ~`112.610đ` ở bảng `1+2+3` cuối tháng 11**.
-- **Số liệu sống trên Website:** Máy local hiện chỉ chạy dữ liệu mẫu (`VITE_USE_MOCK=true`), chưa kết nối Firebase/Google Sheets thật nên chưa thể so khớp từng dòng dữ liệu đang lưu online. Khi bạn gửi link web hoặc file export DB thật, sẽ đối chiếu tiếp được ngay.
 
 ---
 
-## Phần 1 — Bản đồ thao tác trên Webapp (Gộp Đợt 1 & Đợt 3)
+## Phần 1 — Bản đồ thao tác trên Webapp (Cập nhật v5.1)
 
 | Bạn muốn làm gì | Vào Tab nào | Bấm nút / Xem chỗ nào |
 | :--- | :--- | :--- |
-| **1. Chia riêng Người cũ & Người mới** | **Tháng cầu & Vãng lai** *(mobile: Tháng cầu)* | Bấm **`Phát hành hóa đơn tháng`** *(hoặc `Sửa / Chia lại tháng`)* → bấm **`Gợi ý người mới`** hoặc gạt nút **`Cũ` / `Mới`** từng người |
-| **2. Hoàn tiền góp cầu ngay từ Quỹ** | **Tháng cầu & Vãng lai** | Mục góp cầu → bấm **`Thêm người góp cầu`** *(hoặc `Sửa góp cầu`)* → chọn **`Đã hoàn tiền từ Quỹ`** (sẽ không trừ sang tháng sau) |
-| **3. Ghi khoản Thu/Chi ngoài lịch sân** *(sinh nhật, giao lưu, trả sân thêm giờ...)* | **Tháng cầu & Vãng lai** | Kéo xuống card **`Sổ Thu / Chi quỹ khác`** → bấm **`Thêm thu/chi quỹ`** *(hoặc `Sửa sổ quỹ`)* |
-| **4. Xem Tiền mặt thực có vs Dự kiến** | **Tháng cầu & Vãng lai** | Ô tổng kết Quỹ ở **đầu trang**, xem dòng **`Tiền mặt thực có`** (chỉ tính ai đã đóng) bên dưới số dư chuyển tháng sau |
-| **5. Nhập buổi đánh lẻ dùng Cầu Quỹ nhóm** | Nút **`Tạo buổi nhanh`** → **Cầu lông** | Chọn **`Buổi cầu phát sinh (ngoài lịch cố định)`** → phần Tiền cầu chọn **`Cầu Quỹ nhóm (về Quỹ CLB)`** |
-| **6. Xem nhãn buổi dùng Cầu Quỹ nhóm** | **Lịch tháng** hoặc **Công nợ & Buổi chơi** | Mở chi tiết buổi cầu phát sinh → thấy nhãn **`Cầu Quỹ nhóm`** |
-| **7. Gán cặp đôi / Người đóng hộ** *(VD: Vũ đóng hộ Hà)* | **Quản trị & Cài đặt** *(mobile: Cài đặt)* → **Thành viên** | Bấm **Sửa** thành viên phụ (hoặc **Thêm mới**) → chọn mục **`Gộp thanh toán / Người đóng hộ (cặp đôi)`**; danh sách hiện nhãn `Gộp qua: ...` |
-| **8. Đối soát gộp cuối tháng (`1+2+3`)** | **Công nợ & Buổi chơi** *(mobile: Công nợ)* | Chọn tab giữa **`Đối soát gộp (1+2+3)`** → xem VietQR gộp, **`Copy Zalo bảng 1+2+3`**, hoặc Editor bấm **`Xác nhận đã đối soát`** |
-| **9. Mở nhanh đối soát của 1 tháng** | **Tháng cầu & Vãng lai** | Bấm nút **`Đối soát gộp 1+2+3`** ở góc trên khung **Quyết toán tháng** |
+| **1. Chia riêng Người cũ & Người mới** | **Tháng cầu** | Bấm **`Phát hành hóa đơn tháng`** *(hoặc `Sửa / Chia lại tháng`)* → bấm **`Gợi ý người mới`** hoặc gạt nút **`Cũ` / `Mới`** từng người |
+| **2. Hoàn tiền góp cầu ngay từ Quỹ** | **Tháng cầu** | Mục góp cầu / **Bổ sung Kho cầu** → chọn **`Thành viên mua hộ (Quỹ hoàn tiền ngay)`** hoặc **`Đã hoàn tiền từ Quỹ`** (không trừ sang tháng sau) |
+| **3. Ghi khoản Thu/Chi 5 Quỹ CLB** *(dự phòng, cọc, kho cầu FIFO, liên hoan)* | **Tháng cầu** | **Bảng cân đối 5 Quỹ (`TreasurerBalanceCard`)** → **`Sổ Thu / Chi 5 Quỹ CLB`** / **`Chuyển quỹ`** / **`Bổ sung Kho cầu`** |
+| **4. Xem Số dư kỳ vọng TK Ngân hàng & Tiền mặt** | **Tháng cầu** | Ô tổng kết trên cùng trong **Bảng cân đối 5 Quỹ** đối chiếu trực tiếp với app Ngân hàng Thủ quỹ |
+| **5. Nhập buổi đánh lẻ dùng Cầu Kho CLB** | Nút **`+ Thêm nhanh`** / **Lịch** → **Cầu lông** | Chọn **`Buổi cầu phát sinh (ngoài lịch cố định)`** → phần Nguồn cầu chọn **`Trong Kho cầu CLB`** *(tự trừ FIFO, `0đ` sân tự thu về Thủ quỹ)* |
+| **6. Người trả hộ nhậu không tham gia ăn** | Nút **`+ Thêm nhanh`** / **Ghi buổi** → **Ăn nhậu** | Nhập **Người góp / Trả tiền (`Session_Items`)** riêng, chỉ tick người ăn trong danh sách tham gia → người không ăn `= 0đ` và nhận lại 100% |
+| **7. Gán cặp đôi / Người đóng hộ** *(VD: Vũ đóng hộ Hà)* | **Cài đặt** → **Thành viên** | Bấm **Sửa** thành viên phụ → chọn mục **`Gộp thanh toán / Người đóng hộ (cặp đôi)`**; danh sách hiện nhãn `Gộp qua: ...` |
+| **8. Đối soát gộp cuối tháng (`1+2+3+4`)** | **Công nợ** | Chọn tab **`Đối soát gộp (1+2+3+4)`** → xem VietQR gộp, **`Copy Zalo bảng 1+2+3+4`**, hoặc Admin bấm **`Xác nhận đã đối soát`** |
+| **9. Chỉnh sửa công nợ khớp Excel thủ quỹ** | **Công nợ** | Bấm nút **`Chỉnh nợ`** ở từng thành viên *(hoặc `+ Nợ lẻ / Điều chỉnh`)* để sửa mục `[1]–[3]` hoặc tạo mục `[4]` Quỹ khác / Nợ lẻ |
+| **10. Sửa/Hoàn tác tiền đã thu (không cần đổi tab)** | **Lịch sử đóng tiền** hoặc **Lịch sử buổi** | Tab **`Lịch sử đóng tiền`** sửa/hoàn tác cầu tháng đầu tháng; hoặc mở **Chi tiết buổi** bấm **`Hoàn tác`** trực tiếp cạnh từng người đã đóng |
+| **11. Xuất Excel đối chiếu với thủ quỹ** | Thanh công cụ Admin / **Cài đặt** | Bấm **`Xuất Excel`** → chọn **Tổng hợp CLB (8 Sheet)** hoặc **Sao kê 1 thành viên (3 Sheet)** |
 
 ---
 
@@ -58,60 +62,33 @@
 
 ---
 
-## Phần 4 — 2 Lỗi tính tiền trên Webapp cần sửa ở bản tiếp theo
+## Phần 4 — 2 Lỗi tính tiền trên Webapp đã được rà soát & sửa xong ✅
 
-### Lỗi 1: Buổi đánh lẻ (`AD_HOC`) dùng `Cầu Quỹ nhóm` chia nhầm tiền cầu cho người ứng sân
+### 1. Buổi đánh lẻ (`AD_HOC`) dùng `Cầu Quỹ nhóm` (`CLUB_FUND`) — Đã sửa ✅
+- Trước đây bị gán phần cầu Kho về cho người ứng sân và miễn phí khi sân `= 0đ`.
+- **Hiện tại (đã sửa trong `domainEngine.ts` & `SheetService.gs`):** Khi chọn `Trong Kho cầu CLB`, người ứng sân chỉ nhận lại phần `Tiền sân + Chi phí khác`, tiền cầu Kho chảy thẳng vào Quỹ CLB và tự trừ tồn kho FIFO; nếu tiền sân `= 0đ`, app khóa `Người thu = Thủ quỹ` và **không cho người tạo buổi được miễn phí**.
 
-Khi tạo buổi đánh lẻ có dùng trái cầu của Quỹ CLB, tiền cầu đáng lẽ phải chảy về **Quỹ CLB**, không phải trả cho người ứng tiền sân.
-
-**Ví dụ 1 — Sân Hưng Phú 31/10** *(Anh Chung ứng sân `110.000đ` + dùng `3 cầu quỹ 75.000đ` = `185.000đ`, chia 5 người = `37.000đ`/người)*:
-
-| Cách tính | Anh Chung nhận lại | Quỹ CLB nhận | Vấn đề |
-| :--- | :---: | :---: | :--- |
-| **Thực tế đúng (như Excel)** | **`+73.000đ`** *(110k sân − 37k phần Chung)* | **`+75.000đ`** *(3 trái cầu quỹ)* | Khớp 100%: 4 người kia đóng `148k = 73k + 75k` |
-| **Web hiện tại** | **`+148.000đ`** *(gán cả 4 suất về Chung)* | **`+75.000đ`** *(vẫn cộng vào sổ quỹ)* | **Trả dư `75k` cho anh Chung & đếm trùng `75k`** |
-
-**Ví dụ 2 — Buổi 29/11** *(Anh Bình cho mượn sân `0đ`, chỉ dùng `10 cầu quỹ = 250.000đ` cho 9 người)*:
-
-| Cách tính | Người được chọn làm "Người ứng tiền" | 8 người còn lại chuyển cho ai | Vấn đề |
-| :--- | :---: | :---: | :--- |
-| **Thực tế đúng (như Excel)** | Vẫn đóng phần cầu quỹ của mình như mọi người | Chuyển thẳng về **Thủ quỹ** | Tiền cầu quỹ vào Quỹ CLB |
-| **Web hiện tại** | **Bị miễn phí `0đ`** | Hiển thị chuyển cho **"Người ứng tiền"** | Sai người nhận & miễn phí nhầm |
-
-> **Hướng sửa:** Khi chọn `Cầu Quỹ nhóm`: (a) nếu sân = `0đ` thì thu toàn bộ về Thủ quỹ và tính phí cho cả người tạo buổi; (b) nếu có tiền sân, trong bảng `1+2+3` chỉ hoàn cho người ứng sân tối đa phần `Tiền sân + Chi phí khác` (còn phần `Cầu Quỹ nhóm` đẩy thẳng vào `Khớp Quỹ CLB`); và `Tiền mặt thực có` chỉ cộng phần cầu quỹ theo những suất đã thực thu.
+### 2. Buổi Ăn nhậu có người trả tiền hộ nhưng KHÔNG tham gia ăn — Đã sửa ✅
+- Trước đây người góp tiền bị ép đưa vào danh sách ăn.
+- **Hiện tại:** Cho phép tách riêng **Người góp/trả tiền (`Session_Items`)** và **Danh sách người ăn** — người không có tên trong danh sách ăn có phần ăn `= 0đ` và được hoàn đủ 100% số tiền đã ứng.
 
 ---
 
-### Lỗi 2: Buổi Ăn nhậu có người trả tiền hộ nhưng KHÔNG tham gia ăn
+## Phần 5 — Ghi chú quy ước & đối chiếu với Excel
 
-**Ví dụ — Nhậu 23/11 Phương Câu** *(Thảo trả hộ hóa đơn `477.000đ` chỉ cho Thiện 2 suất `318k` & Huấn 1 suất `159k`, Thảo không ăn)*:
-
-| Cách tính | Phần ăn của Thảo | Thảo nhận lại | Vấn đề |
-| :--- | :---: | :---: | :--- |
-| **Thực tế đúng (như Excel)** | `0đ` *(vì không ăn)* | **`+477.000đ`** *(Thiện `318k` + Huấn `159k`)* | Đúng thực tế trả hộ |
-| **Web hiện tại** | Bị ép chia **`159.000đ`** | Chỉ nhận **`+318.000đ`** | Web tự động nhét người góp tiền vào danh sách người ăn |
-
-> **Hướng sửa:** Cho phép tách riêng **Danh sách người ăn/uống** và **Người trả tiền** — người không có tên trong danh sách ăn sẽ có phần ăn `= 0đ` và được hoàn đủ 100% số tiền đã ứng.
-
----
-
-## Phần 5 — Mẹo nhập liệu tạm cho vài ca đặc biệt trên Webapp
-
-*(Do bạn bỏ qua Đợt 2 nên một số tình huống lẻ hiện chưa có nút riêng trên giao diện — dùng mẹo dưới đây để nhập đúng ngay không bị sai tiền)*
-
-| Tình huống thực tế | Cách nhập đúng trên Web hiện tại | Tránh nhầm gì |
+| Tình huống thực tế | Cách xử lý chuẩn trên Webapp hiện tại | Lưu ý khi đối chiếu Excel |
 | :--- | :--- | :--- |
-| **Góp cầu T11** *(Quyên 200k, Bình 320k, HA 280k = 800k)* | Chọn **1 trong 2**:<br>• Nếu muốn **trừ vào tiền sân T12** → chọn `Trừ hóa đơn tháng sau`<br>• Nếu Thủ quỹ **đã chuyển trả tiền mặt trong T11** → chọn `Đã hoàn tiền từ Quỹ` | Không chọn nhầm làm vừa trừ vào T12 vừa trừ Quỹ lần nữa |
-| **1 người đi 2 suất** *(VD: Thiện `×2`, anh Bình Thùy `×2`, anh Nam `×2`)* | Tạo thêm 1 thành viên phụ kiểu Vãng lai (VD: `Bạn Thiện`, `Thùy`, `Bạn Nam`) rồi vào Cài đặt gán **`Gộp qua: Thiện / anh Bình / anh Nam`** | Web sẽ tự cộng 2 suất thành 1 dòng trong bảng `Đối soát gộp 1+2+3` |
-| **Khách vãng lai khác giá trong cùng 1 buổi** *(40k / 50k / 60k / 0đ)* | Nhập giá vãng lai phổ biến nhất cho buổi đó; phần chênh `±10k–20k` ghi 1 dòng bù ở **Sổ Thu / Chi quỹ khác** *(khi khách đóng đủ)* | Giữ khớp tổng thu thực tế vào Quỹ |
-| **Chênh vài nghìn đồng buổi đánh lẻ** | Excel để số lẻ (`43.125đ`, `38.182đ`), Web mặc định làm tròn lên bội `1.000đ` (`44.000đ`, `39.000đ`) | Không phải lỗi — tiền dư làm tròn nằm ở người nhận |
+| **Dư nợ đầu kỳ / Điều chỉnh khớp Excel** | Mở **Công nợ -> `Chỉnh nợ`** (hoặc `+ Nợ lẻ / Điều chỉnh`) nhập vào mục **`[4]` Quỹ khác / Nợ lẻ** (`Manual_Debts`) hoặc sửa thẳng `[1]–[3]` | Khoản `[4]` chưa thu chưa cộng vào tiền mặt thực có, tránh đếm trùng với sổ quỹ |
+| **Góp cầu trừ tháng sau vs Hoàn ngay** | Trong **Tháng cầu -> Bổ sung Kho cầu**: chọn `Thành viên góp cầu` (trừ đầu tháng sau) hoặc `Thành viên mua hộ` (Quỹ hoàn ngay) | Không chọn nhầm làm vừa trừ hóa đơn tháng sau vừa trừ Quỹ lần nữa |
+| **1 người đi 2 suất** *(VD: Thiện `×2`, anh Nam `×2`)* | Tạo thành viên phụ hoặc gán **`Gộp qua: ...`** trong **Cài đặt -> Thành viên** | Tự cộng 2 suất thành 1 dòng trên bảng `Đối soát gộp 1+2+3+4` |
+| **Chênh vài nghìn đồng buổi đánh lẻ** | Excel để số lẻ (`43.125đ`, `38.182đ`), Web làm tròn lên bội `1.000đ` (`44.000đ`, `39.000đ`) | Phần dư làm tròn nằm ở người đứng ra thanh toán hộ |
 
 ---
 
-## Phần 6 — Checklist 5 việc gọn gàng cho ngày mai
+## Phần 6 — Checklist tổng kết sau rà soát
 
 - [ ] **Chốt 3 câu trong Excel:** (1) Thêm chi `-1.860k` 6 hộp cầu T12 chưa; (2) Quỹ dư `283k` T11 có trừ vào T12 không; (3) Phần lệch tay của `Tuấn Thảo / anh Bình / Thiện` (`~112.6k`) là khoản gì.
 - [ ] **Kiểm tra nhanh 2 món cũ nổi bật trong Excel:** T01 lệch `+380k` tiền cầu và T02 `239.5k` cá nướng anh Chung giữ.
-- [ ] **Sửa 2 lỗi tính tiền trên Webapp** ở Phần 4 (*Cầu Quỹ nhóm buổi đánh lẻ* + *Người ứng nhậu không ăn*).
-- [ ] **Mở thử Webapp** xem 2 tab **Tháng cầu & Vãng lai** và **Công nợ → Đối soát gộp (1+2+3)** theo bảng hướng dẫn ở Phần 1.
-- [ ] *(Nếu muốn đối chiếu tiếp số liệu thật)* Gửi link web đang chạy hoặc file export Google Sheets để so khớp từng dòng giữa Website và Excel.
+- [x] **Sửa 2 lỗi tính tiền trên Webapp** ở Phần 4 (*Cầu Quỹ nhóm buổi đánh lẻ* + *Người ứng nhậu không ăn*) và đồng bộ thêm tính năng chỉnh nợ khớp Excel (`Manual_Debts`) + Xuất Excel 8 sheet / 3 sheet.
+- [x] **Nâng cấp các màn hình đối soát trên Webapp** (**5 Quỹ + Kho FIFO**, **Đối soát gộp `1+2+3+4`**, **Quản lý nợ từng người**, **Lịch sử đóng tiền & Hoàn tác trong chi tiết buổi**).
+- [ ] *(Khi chuyển số liệu thật lên bản online)* Thủ quỹ dùng nút **Xuất Excel** hoặc nhập các khoản đầu kỳ vào mục **`[4]`** rồi dùng **Đối soát gộp `1+2+3+4`** để khớp từng đồng với sổ tay/Excel.

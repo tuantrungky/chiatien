@@ -1,6 +1,6 @@
 ﻿# Hướng Dẫn Deploy Backend Google Apps Script (GAS)
 
-Tài liệu này hướng dẫn từng bước thiết lập Google Sheet, Google Drive, Google OAuth Client ID, Gemini API Key và deploy mã nguồn trong `/gas-backend` lên Google Apps Script làm REST API cho ứng dụng **Quản lý Lịch Cầu Lông & Chia Tiền Ăn Nhậu**.
+Tài liệu này hướng dẫn từng bước thiết lập Google Sheet, Google Drive, Google OAuth Client ID, Gemini API Key và deploy mã nguồn trong `/gas-backend` lên Google Apps Script (làm Proxy bảo mật Gemini AI + Google Drive, Sync 2 chiều 12 bảng với Firestore, và Backend dự phòng cho ứng dụng **Quản lý Lịch Cầu Lông, 5 Quỹ CLB & Chia Tiền Ăn Nhậu** — cập nhật **v5.1**).
 
 ---
 
@@ -59,7 +59,7 @@ Tài liệu này hướng dẫn từng bước thiết lập Google Sheet, Googl
 | `GEMINI_API_KEY` | `AIzaSy...` | API key lấy ở Google AI Studio |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Model Gemini hỗ trợ đọc ảnh hóa đơn (Vision) |
 | `ROOT_DRIVE_FOLDER_ID` | `1AbCdEf...` | ID thư mục `CLB_Hoa_Don` trên Google Drive |
-| `FIREBASE_WEB_API_KEY` | `AIzaSy...` | *(Chỉ khi dùng Firebase)* Web API Key của Firebase project, để GAS xác thực Firebase ID Token (cho `parseBillAI`, `exportRawTables`, `importRawTables`). Xem [FIREBASE_HYBRID_GUIDE](../docs/FIREBASE_HYBRID_GUIDE.md) |
+| `FIREBASE_WEB_API_KEY` | `AIzaSy...` | *(Khi dùng Firebase)* Web API Key của Firebase project, để GAS xác thực Firebase ID Token (cho `parseBillAI`, `exportRawTables`, `importRawTables`, các action `doPost`). Xem [FIREBASE_HYBRID_GUIDE](../docs/FIREBASE_HYBRID_GUIDE.md) |
 
 3. Bấm **Save script properties**.
 
@@ -67,7 +67,7 @@ Tài liệu này hướng dẫn từng bước thiết lập Google Sheet, Googl
 
 ---
 
-## Bước 5: Chạy hàm `setupDatabase()` (Khởi tạo / Nâng cấp lên 10 tabs)
+## Bước 5: Chạy hàm `setupDatabase()` (Khởi tạo / Nâng cấp lên 12 tabs)
 
 1. Quay lại tab **Editor** (`</>`), chọn file **`SheetService.gs`**.
 2. Trên thanh công cụ phía trên, ở dropdown chọn hàm (bên cạnh nút Run/Debug), chọn **`setupDatabase`**.
@@ -75,7 +75,7 @@ Tài liệu này hướng dẫn từng bước thiết lập Google Sheet, Googl
 4. Lần đầu chạy, Google sẽ hiện hộp thoại yêu cầu **Review permissions**:
    - Chọn tài khoản Google của bạn.
    - Nếu thấy cảnh báo *"Google hasn't verified this app"*, bấm **Advanced** -> **Go to CaulongNhau-Backend (unsafe)** -> **Allow**.
-5. Mở lại Google Sheet sẽ thấy đủ **10 tabs**: `Members`, `Sessions`, `Attendance`, `Session_Items`, `Schedule`, `Monthly_Bills`, `Monthly_Dues`, `Settlements`, `Settings`, `Editors` với dòng header đã đóng băng, định dạng plain text `@` cho cột mã/ngày/SĐT/STK/`issued_at` và `Settings` có sẵn cấu hình mặc định (hàm chạy idempotent, an toàn khi nâng cấp từ bản cũ; tab `Fund_Ledger` lịch sử nếu còn sẽ được giữ nguyên, không bị xóa).
+5. Mở lại Google Sheet sẽ thấy đủ **12 tabs**: `Members`, `Sessions`, `Attendance`, `Session_Items`, `Schedule`, `Monthly_Bills`, `Monthly_Dues`, `Settlements`, `Club_Fund_Ledger`, `Manual_Debts`, `Settings`, `Editors` với dòng header đã đóng băng, định dạng plain text `@` cho toàn bộ cột mã/ngày/SĐT/STK/`issued_at`/`fund_id`/`entry_type`/`target_type`/`creditor_id`/`direction`/`settlement_id`/`fund_ledger_entry_id`, và `Settings` có sẵn cấu hình mặc định (hàm chạy idempotent, an toàn khi nâng cấp từ bản cũ).
 
 ---
 
@@ -84,7 +84,7 @@ Tài liệu này hướng dẫn từng bước thiết lập Google Sheet, Googl
 1. Mở tab **`Editors`**, thêm dòng đầu tiên (Row 2) cho tài khoản quản lý của bạn:
    - `email`: email Google viết thường toàn bộ (VD: `tuan.ha@gmail.com`)
    - `name`: `Tuấn`
-   - `role`: `ADMIN`
+   - `role`: `ADMIN` *(toàn quyền tài chính/quản trị; hoặc `EDITOR` nếu chỉ tạo/sửa Lịch & Buổi)*
    - `is_active`: `TRUE`
    - `added_at`: `2026-11-25T15:00:00+07:00`
 2. Mở tab **`Members`**, thêm dòng đầu tiên (Row 2) cho Thủ quỹ:
@@ -97,7 +97,7 @@ Tài liệu này hướng dẫn từng bước thiết lập Google Sheet, Googl
    - `account_no`: `'0123456789` (gõ dấu nháy đơn `'` phía trước để giữ số `0` đầu)
    - `account_name`: `NGUYEN ANH TUAN`
    - `is_active`: `TRUE`
-3. Mở tab **`Settings`**, tìm dòng `treasurer_member_id` và điền cột `value` là **`MEM_001`**, đồng thời cập nhật `court_price_per_hour`, `shuttle_price`, `guest_fee` nếu cần (hoặc chỉnh trực tiếp trong trang **Cài đặt** trên Web App).
+3. Mở tab **`Settings`**, tìm dòng `treasurer_member_id` và điền cột `value` là **`MEM_001`**, đồng thời cập nhật `court_price_per_hour`, `shuttle_price`, `shuttles_per_tube` (`12` hoặc `10`), `guest_fee` nếu cần (hoặc chỉnh trực tiếp trong trang **Cài đặt** trên Web App).
 
 ---
 
@@ -106,38 +106,36 @@ Tài liệu này hướng dẫn từng bước thiết lập Google Sheet, Googl
 1. Trên góc phải Apps Script IDE, bấm nút **Deploy** -> **New deployment**.
 2. Bấm biểu tượng bánh răng bên cạnh **Select type** -> chọn **Web app**.
 3. Điền cấu hình:
-   - **Description**: `v2.4 - Hybrid Firebase Auth, Privacy (members_private) & Math.ceil`
-   - **Execute as**: **Me** *(rất quan trọng: giúp Viewer không cần đăng nhập vẫn đọc được dữ liệu thông qua quyền của bạn)*
-   - **Who has access**: **Anyone** *(bắt buộc để Frontend trên Vercel gọi được mà không bị chặn trang đăng nhập Google)*
+   - **Description**: `v5.1 - RBAC 3-tier, 12-tab Sync, 5 Funds FIFO, ManualDebts & Inline Undo`
+   - **Execute as**: **Me** *(Script chạy bằng quyền sở hữu Sheet & Drive của bạn)*
+   - **Who has access**: **Anyone** *(để Frontend trên Vercel gọi được `doPost` kèm Firebase/Google ID Token mà không bị chặn màn hình cấp quyền Apps Script)*
 4. Bấm **Deploy** -> copy **Web app URL** (có dạng `https://script.google.com/macros/s/AKfycb.../exec`).
 5. Dán URL này vào biến môi trường **`VITE_GAS_API_URL`** của Frontend.
 
 > **⚠️ Quan trọng khi cập nhật code sau này:**
-> Mỗi lần bạn sửa code trong `.gs`, nếu chỉ bấm Save thì Web App URL cũ vẫn chạy code cũ. Bạn phải vào **Deploy** -> **Manage deployments** -> bấm biểu tượng bút chì (Edit) -> chọn **New version** -> **Deploy** thì thay đổi mới có hiệu lực (URL `/exec` sẽ giữ nguyên không đổi).
+> Mỗi lần bạn sửa code trong `.gs` (VD: cập nhật `SheetService.gs` hỗ trợ `isPaid: false` hoặc bổ sung `Manual_Debts`), nếu chỉ bấm Save thì Web App URL cũ vẫn chạy code cũ. Bạn phải vào **Deploy** -> **Manage deployments** -> bấm biểu tượng bút chì (Edit) -> chọn **New version** -> **Deploy** thì thay đổi mới có hiệu lực (URL `/exec` sẽ giữ nguyên không đổi).
 
 ---
 
 ## Bước 8: Kiểm tra nhanh API sau khi Deploy
 
+Từ bản cập nhật bảo mật nội bộ (v5.0+), **`doGet` đã tắt toàn bộ endpoint đọc công khai** (`?action=getAll` sẽ trả về `403 FORBIDDEN` để bảo vệ dữ liệu CLB). Chỉ giữ lại endpoint healthcheck **`?action=ping`**.
+
 Mở trực tiếp trên trình duyệt (hoặc chạy PowerShell/curl):
 ```text
-https://script.google.com/macros/s/<DEPLOYMENT_ID>/exec?action=getAll
+https://script.google.com/macros/s/<DEPLOYMENT_ID>/exec?action=ping
 ```
 Nếu nhận được JSON dạng:
 ```json
 {
   "ok": true,
   "data": {
-    "bootstrap": { "settings": { "club_name": "CLB Cầu Lông & Nhậu" }, "members": [ ... ] },
-    "dashboard": { ... },
-    "sessions": [ ... ],
-    "debts": { "badminton": { ... }, "drinking": { ... } },
-    "schedule": { ... },
-    "monthlyBill": { ... },
-    "guestStats": { ... }
+    "service": "Caulong-Nhau GAS API",
+    "status": "ready",
+    "pong": true
   },
   "meta": { "timestamp": "..." },
   "error": null
 }
 ```
-là Backend GAS đã sẵn sàng hoạt động!
+Và gọi thử `...?action=getAll` nhận về `"code": "FORBIDDEN"` (`403`) là Backend GAS đã sẵn sàng và khóa đọc công khai an toàn! Mọi thao tác nghiệp vụ, AI OCR (`parseBillAI`) và đồng bộ 12 bảng (`exportRawTables` / `importRawTables`) đi qua **`POST`** kèm `idToken` đã xác thực quyền `EDITOR` hoặc `ADMIN`.
