@@ -104,6 +104,7 @@ export function Layout({
   children,
 }: LayoutProps) {
   const { isAdmin, isEditor, isLoggedIn } = useAuth();
+  const canCreateSession = isAdmin || isEditor;
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [providerMode, setProviderMode] = useState<DbProviderMode>(() => getActiveProviderMode());
   const isMock = providerMode === 'mock';
@@ -172,7 +173,7 @@ export function Layout({
           </div>
         </div>
 
-        {isAdmin && (
+        {canCreateSession && (
           <div className="p-3 pb-1 border-b border-slate-100">
             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 mb-2">
               Tạo buổi nhanh
@@ -286,7 +287,7 @@ export function Layout({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {isAdmin && activeTab !== 'create' && (
+              {canCreateSession && activeTab !== 'create' && (
                 <button
                   type="button"
                   onClick={() => setQuickAddOpen(true)}
@@ -347,7 +348,7 @@ export function Layout({
       </div>
 
       {/* Mobile Quick-Add Bottom Sheet (thay thế nút float để không che các nút thao tác khác) */}
-      {isAdmin && activeTab !== 'create' && quickAddOpen && (
+      {canCreateSession && activeTab !== 'create' && quickAddOpen && (
         <div
           role="dialog"
           aria-modal="true"

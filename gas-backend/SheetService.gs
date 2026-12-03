@@ -6409,19 +6409,21 @@ function updateAttendanceDebtRecord(payload) {
 
       if (sType === 'BADMINTON') {
         var nf = p.feeAmount !== undefined ? Math.max(0, toInt_(p.feeAmount, 0)) : toInt_(row.fee_amount, 0);
+        var bpPaid = p.isPaid !== undefined ? (toBoolean_(p.isPaid) || nf === 0) : (nf === 0);
         row.fee_amount = nf;
-        row.is_paid = nf === 0;
-        row.net_amount = nf === 0 ? 0 : nf;
-        row.paid_at = nf === 0 ? (row.paid_at || now) : '';
+        row.is_paid = bpPaid;
+        row.net_amount = bpPaid ? 0 : nf;
+        row.paid_at = bpPaid ? (row.paid_at || now) : '';
       } else {
         var nFee = p.feeAmount !== undefined ? Math.max(0, toInt_(p.feeAmount, 0)) : toInt_(row.fee_amount, 0);
         var nCon = p.contributedAmount !== undefined ? Math.max(0, toInt_(p.contributedAmount, 0)) : toInt_(row.contributed_amount, 0);
         nextNet = p.netAmount !== undefined ? toInt_(p.netAmount, 0) : (nFee - nCon);
+        var dpPaid = p.isPaid !== undefined ? (toBoolean_(p.isPaid) || nextNet === 0) : (nextNet === 0);
         row.fee_amount = nFee;
         row.contributed_amount = nCon;
         row.net_amount = nextNet;
-        row.is_paid = nextNet === 0;
-        row.paid_at = nextNet === 0 ? (row.paid_at || now) : '';
+        row.is_paid = dpPaid;
+        row.paid_at = dpPaid ? (row.paid_at || now) : '';
       }
       updatedAtt = row;
       return row;

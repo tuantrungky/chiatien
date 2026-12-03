@@ -1074,4 +1074,5 @@ export interface UpdateAttendanceDebtPayload {
   creditorId?: string;
   note?: string;
   autoBalanceCreditor?: boolean;
+  isPaid?: boolean;
 }

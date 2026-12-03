@@ -23,15 +23,14 @@ import { GenerateScheduleModal } from '../components/calendar/GenerateScheduleMo
 import { ScheduleDayModal } from '../components/calendar/ScheduleDayModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
-import { confirmPayment, fetchSessionDetail, updateScheduleDay } from '../services/api';
+import { useSessionDetailActions } from '../hooks/useSessionDetailActions';
+import { updateScheduleDay } from '../services/api';
 import type {
-  Attendance,
   Member,
   ScheduleData,
   ScheduleDay,
   ScheduleStatus,
   Session,
-  SessionDetailData,
   SettingsMap,
 } from '../types';
 import { formatDateVN, getNowVN, getWeekdayIndex } from '../utils/dateFilters';
@@ -94,14 +93,6 @@ export function CalendarPage({
   const [dayModalOpen, setDayModalOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState<ScheduleDay | null>(null);
   const [busy, setBusy] = useState(false);
-  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
-  const [sessionDetailCache, setSessionDetailCache] = useState<Record<string, SessionDetailData>>({});
-  const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
-  const [payBusyKey, setPayBusyKey] = useState<string | null>(null);
-
-  useEffect(() => {
-    setSessionDetailCache({});
-  }, [sessions]);
 
   // Danh sách thành viên chính phục vụ modal Tạo lịch / Sửa ngày lẻ
   const mainMembers = useMemo(
@@ -114,6 +105,27 @@ export function CalendarPage({
     for (const m of members) map.set(m.member_id, m);
     return map;
   }, [members]);
+
+  const {
+    expandedSessionId,
+    setExpandedSessionId,
+    sessionDetailCache,
+    setSessionDetailCache,
+    loadingSessionId,
+    busyKey: payBusyKey,
+    toggleSessionDetail: handleToggleSessionDetail,
+    markBadmintonPaid: handleMarkBadmintonPaid,
+    markDrinkingPaid: handleMarkDrinkingPaid,
+    undoAttendancePaid: handleUndoAttendancePaid,
+  } = useSessionDetailActions({
+    membersMap,
+    defaultTreasurerId: settings.treasurer_member_id || '',
+    onRefreshAll,
+  });
+
+  useEffect(() => {
+    setSessionDetailCache({});
+  }, [sessions, setSessionDetailCache]);
 
   const scheduleByDate = useMemo(() => {
     const map = new Map<string, ScheduleDay>();
@@ -223,79 +235,6 @@ export function CalendarPage({
     setSelectedDate(nextDateStr);
     setShowAllPlannedMembers(false);
     setExpandedSessionId(null);
-  };
-
-  const handleToggleSessionDetail = async (sessionId: string, forceReload = false) => {
-    if (!forceReload && expandedSessionId === sessionId) {
-      setExpandedSessionId(null);
-      return;
-    }
-    setExpandedSessionId(sessionId);
-    if (forceReload || !sessionDetailCache[sessionId]) {
-      setLoadingSessionId(sessionId);
-      try {
-        const detail = await fetchSessionDetail(sessionId);
-        setSessionDetailCache((prev) => ({ ...prev, [sessionId]: detail }));
-      } catch {
-        toast.error('Không tải được chi tiết buổi.');
-      } finally {
-        setLoadingSessionId(null);
-      }
-    }
-  };
-
-  const handleMarkBadmintonPaid = async (att: Attendance, creditorId: string) => {
-    if (!isAdmin || !idToken || payBusyKey) return;
-    setPayBusyKey(att.attendance_id);
-    try {
-      await confirmPayment(idToken, {
-        category: 'BADMINTON',
-        mode: 'ITEMS',
-        fromMemberId: att.member_id,
-        toMemberId: creditorId || settings.treasurer_member_id || '',
-        attendanceIds: [att.attendance_id],
-        amount: att.fee_amount,
-        method: 'CASH',
-      });
-      await handleToggleSessionDetail(att.session_id, true);
-      await onRefreshAll();
-      toast.success(
-        `Đã thu ${formatVND(att.fee_amount)} của ${
-          att.member_name || membersMap.get(att.member_id)?.name || att.member_id
-        }.`
-      );
-    } catch (err) {
-      handleApiError(err);
-    } finally {
-      setPayBusyKey(null);
-    }
-  };
-
-  const handleMarkDrinkingPaid = async (att: Attendance, receiverId: string) => {
-    if (!isAdmin || !idToken || payBusyKey) return;
-    setPayBusyKey(att.attendance_id);
-    try {
-      await confirmPayment(idToken, {
-        category: 'DRINKING',
-        mode: 'ITEMS',
-        fromMemberId: att.member_id,
-        toMemberId: receiverId,
-        attendanceIds: [att.attendance_id],
-        amount: Math.abs(att.net_amount || att.fee_amount),
-        method: 'CASH',
-      });
-      await handleToggleSessionDetail(att.session_id, true);
-      await onRefreshAll();
-      toast.success(
-        `Đã gạch nợ nhậu cho ${
-          att.member_name || membersMap.get(att.member_id)?.name || att.member_id
-        }.`
-      );
-    } catch (err) {
-      handleApiError(err);
-    } finally {
-      setPayBusyKey(null);
-    }
   };
 
   const handleOpenGenModal = () => {
@@ -690,6 +629,9 @@ export function CalendarPage({
                       }
                       onMarkDrinkingPaid={(att, receiverId) =>
                         void handleMarkDrinkingPaid(att, receiverId)
+                      }
+                      onUndoAttendancePaid={(att, sess) =>
+                        void handleUndoAttendancePaid(att, sess)
                       }
                     />
                   )}

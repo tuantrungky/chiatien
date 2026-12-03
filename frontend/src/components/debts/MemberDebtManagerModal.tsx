@@ -2,15 +2,19 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Edit3,
   Loader2,
   Plus,
+  RotateCcw,
   Trash2,
   UserCog,
   Wallet,
   X,
 } from 'lucide-react';
 import type {
+  BadmintonMonthlyDueItem,
   FundAccountId,
   ManualDebtDirection,
   ManualDebtItem,
@@ -18,13 +22,16 @@ import type {
   Member,
   SeparatedDebtsData,
   Session,
+  Settlement,
 } from '../../types';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import {
   deleteManualDebt,
   deleteMonthlyDue,
+  markDuePaid,
   markManualDebtPaid,
+  undoSettlement,
   updateAttendanceDebt,
   updateMonthlyDue,
   upsertManualDebt,
@@ -103,6 +110,7 @@ export default function MemberDebtManagerModal({
   const [selectedMemberId, setSelectedMemberId] = useState<string>(defaultMemberId);
   const [modalTab, setModalTab] = useState<'OVERVIEW' | 'CREATE_MANUAL'>(initialTab);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [showPaidHistory, setShowPaidHistory] = useState<boolean>(false);
 
   // Inline edit: [1] Monthly due
   const [editingDueId, setEditingDueId] = useState<string | null>(null);
@@ -144,6 +152,7 @@ export default function MemberDebtManagerModal({
       '';
     setSelectedMemberId(nextMember);
     setModalTab(initialEditingManualDebt ? 'CREATE_MANUAL' : initialTab);
+    setShowPaidHistory(false);
     setEditingDueId(null);
     setEditingBadmintonAttId(null);
     setEditingDrinkingAttId(null);
@@ -221,6 +230,49 @@ export default function MemberDebtManagerModal({
       ),
     [debts, selectedMemberId]
   );
+
+  const memberPaidMonthlyDues = useMemo(
+    () =>
+      (debts?.badminton.paidMonthlyDues || []).filter(
+        (d) => d.member_id === selectedMemberId
+      ),
+    [debts, selectedMemberId]
+  );
+
+  const memberRecentSettlements = useMemo(() => {
+    const groups: Array<{ categoryLabel: string; list: Settlement[] }> = [
+      { categoryLabel: 'Cầu lông', list: debts?.badminton.recentSettlements || [] },
+      { categoryLabel: 'Ăn nhậu', list: debts?.drinking.recentSettlements || [] },
+      { categoryLabel: 'Quỹ khác', list: debts?.manual?.recentSettlements || [] },
+    ];
+    const seen = new Set<string>();
+    const combined: Array<{ categoryLabel: string; settlement: Settlement }> = [];
+    for (const g of groups) {
+      for (const s of g.list) {
+        if (seen.has(s.settlement_id)) continue;
+        if (s.from_member_id !== selectedMemberId && s.to_member_id !== selectedMemberId) continue;
+        seen.add(s.settlement_id);
+        combined.push({ categoryLabel: g.categoryLabel, settlement: s });
+      }
+    }
+    combined.sort((a, b) =>
+      String(b.settlement.settled_at || '').localeCompare(String(a.settlement.settled_at || ''))
+    );
+    return combined;
+  }, [debts, selectedMemberId]);
+
+  const memberPaidManualStandalone = useMemo(
+    () =>
+      (debts?.manual?.paidItems || []).filter(
+        (d) =>
+          (d.member_id === selectedMemberId || d.creditor_id === selectedMemberId) &&
+          !d.settlement_id
+      ),
+    [debts, selectedMemberId]
+  );
+
+  const paidHistoryCount =
+    memberPaidMonthlyDues.length + memberRecentSettlements.length + memberPaidManualStandalone.length;
 
   const memberSummary = useMemo(() => {
     const col1 = memberMonthlyDues.reduce((sum, d) => sum + d.amount, 0);
@@ -512,6 +564,185 @@ export default function MemberDebtManagerModal({
     }
   };
 
+  const handleUndoMonthlyDuePaid = async (due: BadmintonMonthlyDueItem) => {
+    if (!idToken || busyKey) return;
+    const monthLabel = `${due.month.slice(5, 7)}/${due.month.slice(0, 4)}`;
+    if (
+      !window.confirm(
+        `Hoàn tác trạng thái đã đóng cầu tháng ${monthLabel} (${formatVND(due.amount)}) về chưa đóng?`
+      )
+    ) {
+      return;
+    }
+    setBusyKey(`due-undo-${due.due_id}`);
+    try {
+      await markDuePaid(idToken, { dueId: due.due_id, isPaid: false });
+      await onSuccess();
+      toast.success('Đã hoàn tác hóa đơn cầu tháng về chưa đóng.');
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleUndoSettlementItem = async (settlement: Settlement) => {
+    if (!idToken || busyKey) return;
+    const label = settlement.transfer_content || settlement.settlement_id;
+    if (
+      !window.confirm(
+        `Hoàn tác giao dịch "${label}" (${formatVND(settlement.amount)}) về trạng thái chưa thanh toán?`
+      )
+    ) {
+      return;
+    }
+    setBusyKey(`stl-undo-${settlement.settlement_id}`);
+    try {
+      await undoSettlement(idToken, settlement.settlement_id);
+      await onSuccess();
+      toast.success('Đã hoàn tác khoản đã thu.');
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleUndoPaidManualDebt = async (debt: ManualDebtItem) => {
+    if (!idToken || busyKey) return;
+    if (
+      !window.confirm(
+        `Hoàn tác trạng thái đã thu khoản "${debt.title}" (${formatVND(debt.amount)})?`
+      )
+    ) {
+      return;
+    }
+    setBusyKey(`man-undo-${debt.debt_id}`);
+    try {
+      await markManualDebtPaid(idToken, { debtId: debt.debt_id, isPaid: false });
+      await onSuccess();
+      toast.success('Đã hoàn tác khoản nợ tùy chỉnh về chưa thu.');
+    } catch (err) {
+      handleApiError(err);
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const renderMonthlyDueCard = (d: BadmintonMonthlyDueItem, isPaidCard: boolean) => {
+    const isEditing = editingDueId === d.due_id;
+    return (
+      <div
+        key={d.due_id}
+        className={`rounded-xl border p-3 space-y-2 text-xs ${
+          isPaidCard ? 'border-emerald-200 bg-emerald-50/30' : 'border-slate-200 bg-white'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2 flex-wrap">
+          <div>
+            <p className="font-bold text-slate-900">
+              Tháng {d.month.slice(5, 7)}/{d.month.slice(0, 4)}
+              {isPaidCard && d.paid_at && (
+                <span className="ml-1.5 text-[10px] font-semibold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
+                  Đóng {formatShortDateVN(d.paid_at.slice(0, 10))}
+                </span>
+              )}
+            </p>
+            {d.credit_note && <p className="text-[11px] text-slate-500">{d.credit_note}</p>}
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className={`font-extrabold ${isPaidCard ? 'text-emerald-700' : 'text-rose-600'}`}>
+              {formatVND(d.amount)}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (isEditing) {
+                  setEditingDueId(null);
+                } else {
+                  setEditingDueId(d.due_id);
+                  setDueAmountStr(String(Math.round(d.amount)));
+                  setDueCreditNote(d.credit_note || '');
+                }
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>{isEditing ? 'Đóng' : 'Sửa'}</span>
+            </button>
+            {isPaidCard ? (
+              <button
+                type="button"
+                disabled={Boolean(busyKey)}
+                onClick={() => void handleUndoMonthlyDuePaid(d)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer disabled:opacity-60"
+                title="Hoàn tác về chưa đóng"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Hoàn tác</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={Boolean(busyKey)}
+                onClick={() => void handleDeleteMonthlyDue(d.due_id, d.month)}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-semibold cursor-pointer"
+                title="Xóa hóa đơn tháng này"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {isEditing && (
+          <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Số tiền mới (VNĐ)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step={1000}
+                value={dueAmountStr}
+                onChange={(e) => setDueAmountStr(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-bold"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Ghi chú / Giảm trừ
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={dueCreditNote}
+                  onChange={(e) => setDueCreditNote(e.target.value)}
+                  placeholder="Ghi chú khớp Excel..."
+                  className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={busyKey === `due-save-${d.due_id}`}
+                  onClick={() => void handleSaveMonthlyDue(d.due_id)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-60"
+                >
+                  {busyKey === `due-save-${d.due_id}` ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  <span>Lưu</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   const selectedMember = membersMap.get(selectedMemberId);
 
   return (
@@ -675,101 +906,7 @@ export default function MemberDebtManagerModal({
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {memberMonthlyDues.map((d) => {
-                      const isEditing = editingDueId === d.due_id;
-                      return (
-                        <div
-                          key={d.due_id}
-                          className="rounded-xl border border-slate-200 bg-white p-3 space-y-2 text-xs"
-                        >
-                          <div className="flex items-center justify-between gap-2 flex-wrap">
-                            <div>
-                              <p className="font-bold text-slate-900">
-                                Tháng {d.month.slice(5, 7)}/{d.month.slice(0, 4)}
-                              </p>
-                              {d.credit_note && (
-                                <p className="text-[11px] text-slate-500">{d.credit_note}</p>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-extrabold text-rose-600">
-                                {formatVND(d.amount)}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (isEditing) {
-                                    setEditingDueId(null);
-                                  } else {
-                                    setEditingDueId(d.due_id);
-                                    setDueAmountStr(String(Math.round(d.amount)));
-                                    setDueCreditNote(d.credit_note || '');
-                                  }
-                                }}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
-                              >
-                                <Edit3 className="w-3.5 h-3.5" />
-                                <span>{isEditing ? 'Đóng' : 'Sửa'}</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={Boolean(busyKey)}
-                                onClick={() => void handleDeleteMonthlyDue(d.due_id, d.month)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-semibold cursor-pointer"
-                                title="Xóa hóa đơn tháng này"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-
-                          {isEditing && (
-                            <div className="pt-2 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-3 gap-2">
-                              <div>
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                                  Số tiền mới (VNĐ)
-                                </label>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  step={1000}
-                                  value={dueAmountStr}
-                                  onChange={(e) => setDueAmountStr(e.target.value)}
-                                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-bold"
-                                />
-                              </div>
-                              <div className="sm:col-span-2">
-                                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                                  Ghi chú / Giảm trừ
-                                </label>
-                                <div className="flex gap-2">
-                                  <input
-                                    type="text"
-                                    value={dueCreditNote}
-                                    onChange={(e) => setDueCreditNote(e.target.value)}
-                                    placeholder="Ghi chú khớp Excel..."
-                                    className="flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-                                  />
-                                  <button
-                                    type="button"
-                                    disabled={busyKey === `due-save-${d.due_id}`}
-                                    onClick={() => void handleSaveMonthlyDue(d.due_id)}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-60"
-                                  >
-                                    {busyKey === `due-save-${d.due_id}` ? (
-                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                    ) : (
-                                      <Check className="w-3.5 h-3.5" />
-                                    )}
-                                    <span>Lưu</span>
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
+                    {memberMonthlyDues.map((d) => renderMonthlyDueCard(d, false))}
                   </div>
                 )}
               </section>
@@ -1157,6 +1294,124 @@ export default function MemberDebtManagerModal({
                         </div>
                       );
                     })}
+                  </div>
+                )}
+              </section>
+
+              {/* Đã đóng của thành viên này */}
+              <section className="rounded-2xl border border-emerald-200/80 bg-emerald-50/30 p-3 space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowPaidHistory((prev) => !prev)}
+                  className="w-full flex items-center justify-between gap-2 text-left cursor-pointer"
+                >
+                  <span className="text-xs font-bold uppercase tracking-wide text-emerald-800">
+                    Đã đóng của thành viên này ({paidHistoryCount})
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                    <span>{showPaidHistory ? 'Thu gọn' : 'Xem & hoàn tác'}</span>
+                    {showPaidHistory ? (
+                      <ChevronUp className="w-4 h-4" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4" />
+                    )}
+                  </span>
+                </button>
+
+                {showPaidHistory && (
+                  <div className="space-y-2 pt-1">
+                    {paidHistoryCount === 0 ? (
+                      <p className="text-xs text-slate-400 bg-white rounded-xl px-3 py-2 border border-slate-100">
+                        Chưa ghi nhận khoản đã đóng gần đây cho thành viên này.
+                      </p>
+                    ) : (
+                      <>
+                        {memberPaidMonthlyDues.map((d) => renderMonthlyDueCard(d, true))}
+
+                        {memberRecentSettlements.map(({ categoryLabel, settlement }) => {
+                          const fromName =
+                            settlement.from_name ||
+                            membersMap.get(settlement.from_member_id)?.name ||
+                            settlement.from_member_id;
+                          const toName =
+                            settlement.to_name ||
+                            membersMap.get(settlement.to_member_id)?.name ||
+                            settlement.to_member_id;
+                          return (
+                            <div
+                              key={settlement.settlement_id}
+                              className="rounded-xl border border-slate-200 bg-white p-3 flex items-center justify-between gap-2 flex-wrap text-xs"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-bold text-slate-900">
+                                  {settlement.transfer_content || 'Thanh toán công nợ'}{' '}
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 ml-1">
+                                    {categoryLabel}
+                                  </span>
+                                </p>
+                                <p className="text-[11px] text-slate-500">
+                                  {fromName} → {toName} ·{' '}
+                                  {settlement.settled_at
+                                    ? formatShortDateVN(settlement.settled_at.slice(0, 10))
+                                    : ''}{' '}
+                                  · {settlement.method === 'CASH' ? 'Tiền mặt' : 'Chuyển khoản'}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="font-extrabold text-emerald-700">
+                                  {formatVND(settlement.amount)}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={Boolean(busyKey)}
+                                  onClick={() => void handleUndoSettlementItem(settlement)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer disabled:opacity-60"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>Hoàn tác</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        {memberPaidManualStandalone.map((debt) => (
+                          <div
+                            key={debt.debt_id}
+                            className="rounded-xl border border-slate-200 bg-white p-3 flex items-center justify-between gap-2 flex-wrap text-xs"
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900">
+                                {debt.title}{' '}
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 ml-1">
+                                  Quỹ khác
+                                </span>
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                Ngày {formatShortDateVN(debt.date)} ·{' '}
+                                {debt.paid_at
+                                  ? `Đã gạch ${formatShortDateVN(debt.paid_at.slice(0, 10))}`
+                                  : 'Đã gạch'}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-extrabold text-emerald-700">
+                                {formatVND(debt.amount)}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={Boolean(busyKey)}
+                                onClick={() => void handleUndoPaidManualDebt(debt)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold cursor-pointer disabled:opacity-60"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>Hoàn tác</span>
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </>
+                    )}
                   </div>
                 )}
               </section>

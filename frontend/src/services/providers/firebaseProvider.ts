@@ -213,108 +213,124 @@ async function fetchSessionsByIds(ids: string[]): Promise<Session[]> {
   return snaps.flatMap((s) => snapToDocs<Session>(s));
 }
 
+let lastSelfWrittenRevision = 0;
+const inflightScopedFetches = new Map<string, Promise<ClubDataset>>();
+
 async function fetchScopedDataset(options: {
   activeMonth: string;
   refDate?: string;
   periodType?: PeriodType;
   includeAllSessions?: boolean;
 }): Promise<ClubDataset> {
-  const db = getFirebaseDb();
   const rDate = options.refDate || getTodayDateStr();
   const targetMonth = options.activeMonth || rDate.slice(0, 7);
-  const prevMonth = prevMonthStr(targetMonth);
-  const monthStart = `${targetMonth}-01`;
-  const prevMonthStart = `${prevMonth}-01`;
-  const sixMonthsCutoff = getCutoffDateSixMonthsAgo(rDate);
-  const periodRange = options.periodType ? getPeriodRange(options.periodType, rDate) : null;
-
-  let sessionCutoff = sixMonthsCutoff < prevMonthStart ? sixMonthsCutoff : prevMonthStart;
-  if (periodRange?.startDate && periodRange.startDate < sessionCutoff) {
-    sessionCutoff = periodRange.startDate;
-  }
   const loadAllSessions = options.includeAllSessions || options.periodType === 'ALL';
+  const dedupKey = `${targetMonth}|${rDate}|${options.periodType || ''}|${loadAllSessions ? '1' : '0'}`;
+  const existing = inflightScopedFetches.get(dedupKey);
+  if (existing) return existing;
 
-  const [
-    settings,
-    membersSnap,
-    billsSnap,
-    scheduleSnap,
-    allDuesSnap,
-    unpaidAttSnap,
-    monthAttSnap,
-    paidInMonthAttSnap,
-    sessionsSnap,
-    allSettlementsSnap,
-    fundLedgerSnap,
-    manualDebtsSnap,
-  ] = await Promise.all([
-    fetchSettingsDoc(),
-    getDocs(collection(db, 'members')),
-    getDocs(collection(db, 'monthly_bills')),
-    getDocs(query(collection(db, 'schedule'), where('month', '==', targetMonth))),
-    getDocs(collection(db, 'monthly_dues')),
-    getDocs(query(collection(db, 'attendance'), where('is_paid', '==', false))),
-    getDocs(query(collection(db, 'attendance'), where('session_date', '>=', monthStart))),
-    getDocs(query(collection(db, 'attendance'), where('paid_at', '>=', monthStart))),
-    loadAllSessions
-      ? getDocs(collection(db, 'sessions'))
-      : getDocs(query(collection(db, 'sessions'), where('date', '>=', sessionCutoff))),
-    getDocs(collection(db, 'settlements')),
-    getDocs(collection(db, 'fund_ledger')).catch((err) => {
-      console.warn(
-        '[Firestore] Không đọc được fund_ledger (hãy Publish firebase/firestore.rules mới nhất):',
-        err
-      );
-      return null;
-    }),
-    getDocs(collection(db, 'manual_debts')).catch((err) => {
-      console.warn(
-        '[Firestore] Không đọc được manual_debts (hãy Publish firebase/firestore.rules mới nhất):',
-        err
-      );
-      return null;
-    }),
-  ]);
+  const promise = (async (): Promise<ClubDataset> => {
+    const db = getFirebaseDb();
+    const prevMonth = prevMonthStr(targetMonth);
+    const monthStart = `${targetMonth}-01`;
+    const prevMonthStart = `${prevMonth}-01`;
+    const sixMonthsCutoff = getCutoffDateSixMonthsAgo(rDate);
+    const periodRange = options.periodType ? getPeriodRange(options.periodType, rDate) : null;
 
-  const attendance = dedupeById(
-    [
-      ...snapToDocs<Attendance>(unpaidAttSnap),
-      ...snapToDocs<Attendance>(monthAttSnap),
-      ...snapToDocs<Attendance>(paidInMonthAttSnap),
-    ],
-    (a) => a.attendance_id
-  );
-
-  let sessions = snapToDocs<Session>(sessionsSnap);
-  if (!loadAllSessions) {
-    const loadedSessionIds = new Set(sessions.map((s) => s.session_id));
-    const missingIds = Array.from(
-      new Set(
-        attendance
-          .filter((a) => !a.is_paid && a.session_id && !loadedSessionIds.has(a.session_id))
-          .map((a) => a.session_id)
-      )
-    );
-    if (missingIds.length > 0) {
-      const extraSessions = await fetchSessionsByIds(missingIds);
-      sessions = dedupeById([...sessions, ...extraSessions], (s) => s.session_id);
+    let sessionCutoff = sixMonthsCutoff < prevMonthStart ? sixMonthsCutoff : prevMonthStart;
+    if (periodRange?.startDate && periodRange.startDate < sessionCutoff) {
+      sessionCutoff = periodRange.startDate;
     }
-  }
 
-  return {
-    settings,
-    members: snapToDocs<Member>(membersSnap),
-    monthly_bills: snapToDocs<MonthlyBill>(billsSnap),
-    schedule: snapToDocs<ScheduleDay>(scheduleSnap),
-    monthly_dues: snapToDocs<MonthlyDue>(allDuesSnap),
-    attendance,
-    sessions,
-    settlements: snapToDocs<Settlement>(allSettlementsSnap),
-    fund_ledger: fundLedgerSnap ? snapToDocs<FundLedgerEntry>(fundLedgerSnap) : [],
-    manual_debts: manualDebtsSnap ? snapToDocs<ManualDebt>(manualDebtsSnap) : [],
-    session_items: [],
-    editors: [],
-  };
+    const [
+      settings,
+      membersSnap,
+      billsSnap,
+      scheduleSnap,
+      allDuesSnap,
+      unpaidAttSnap,
+      monthAttSnap,
+      paidInMonthAttSnap,
+      sessionsSnap,
+      allSettlementsSnap,
+      fundLedgerSnap,
+      manualDebtsSnap,
+    ] = await Promise.all([
+      fetchSettingsDoc(),
+      getDocs(collection(db, 'members')),
+      getDocs(collection(db, 'monthly_bills')),
+      getDocs(query(collection(db, 'schedule'), where('month', '==', targetMonth))),
+      getDocs(collection(db, 'monthly_dues')),
+      getDocs(query(collection(db, 'attendance'), where('is_paid', '==', false))),
+      getDocs(query(collection(db, 'attendance'), where('session_date', '>=', monthStart))),
+      getDocs(query(collection(db, 'attendance'), where('paid_at', '>=', monthStart))),
+      loadAllSessions
+        ? getDocs(collection(db, 'sessions'))
+        : getDocs(query(collection(db, 'sessions'), where('date', '>=', sessionCutoff))),
+      getDocs(collection(db, 'settlements')),
+      getDocs(collection(db, 'fund_ledger')).catch((err) => {
+        console.warn(
+          '[Firestore] Không đọc được fund_ledger (hãy Publish firebase/firestore.rules mới nhất):',
+          err
+        );
+        return null;
+      }),
+      getDocs(collection(db, 'manual_debts')).catch((err) => {
+        console.warn(
+          '[Firestore] Không đọc được manual_debts (hãy Publish firebase/firestore.rules mới nhất):',
+          err
+        );
+        return null;
+      }),
+    ]);
+
+    const attendance = dedupeById(
+      [
+        ...snapToDocs<Attendance>(unpaidAttSnap),
+        ...snapToDocs<Attendance>(monthAttSnap),
+        ...snapToDocs<Attendance>(paidInMonthAttSnap),
+      ],
+      (a) => a.attendance_id
+    );
+
+    let sessions = snapToDocs<Session>(sessionsSnap);
+    if (!loadAllSessions) {
+      const loadedSessionIds = new Set(sessions.map((s) => s.session_id));
+      const missingIds = Array.from(
+        new Set(
+          attendance
+            .filter((a) => !a.is_paid && a.session_id && !loadedSessionIds.has(a.session_id))
+            .map((a) => a.session_id)
+        )
+      );
+      if (missingIds.length > 0) {
+        const extraSessions = await fetchSessionsByIds(missingIds);
+        sessions = dedupeById([...sessions, ...extraSessions], (s) => s.session_id);
+      }
+    }
+
+    return {
+      settings,
+      members: snapToDocs<Member>(membersSnap),
+      monthly_bills: snapToDocs<MonthlyBill>(billsSnap),
+      schedule: snapToDocs<ScheduleDay>(scheduleSnap),
+      monthly_dues: snapToDocs<MonthlyDue>(allDuesSnap),
+      attendance,
+      sessions,
+      settlements: snapToDocs<Settlement>(allSettlementsSnap),
+      fund_ledger: fundLedgerSnap ? snapToDocs<FundLedgerEntry>(fundLedgerSnap) : [],
+      manual_debts: manualDebtsSnap ? snapToDocs<ManualDebt>(manualDebtsSnap) : [],
+      session_items: [],
+      editors: [],
+    };
+  })();
+
+  inflightScopedFetches.set(dedupKey, promise);
+  try {
+    return await promise;
+  } finally {
+    inflightScopedFetches.delete(dedupKey);
+  }
 }
 
 async function fetchScheduleOnlyDataset(
@@ -422,7 +438,9 @@ async function commitMutationPlan(
   plan: BatchMutationPlan<unknown>,
   actorEmail: string
 ): Promise<void> {
-  await commitOpsInChunks(collectPlanOps(plan, actorEmail));
+  const nextRevision = Date.now();
+  lastSelfWrittenRevision = nextRevision;
+  await commitOpsInChunks(collectPlanOps(plan, actorEmail, nextRevision));
 }
 
 async function readCurrentDataRevision(): Promise<number> {
@@ -458,10 +476,12 @@ async function commitMutationPlanWithRevisionGuard(
         }
       }
 
+      const nextRev = Math.max(Date.now(), liveRevision + 1);
+      lastSelfWrittenRevision = nextRev;
       tx.set(
         metaRef,
         {
-          dataRevision: Math.max(Date.now(), liveRevision + 1),
+          dataRevision: nextRev,
           updatedAt: nowIsoVN(),
           updatedBy: actorEmail,
           schemaVersion: 1,
@@ -477,10 +497,12 @@ async function commitMutationPlanWithRevisionGuard(
     const metaSnap = await tx.get(metaRef);
     const liveRevision = metaSnap.exists() ? Number(metaSnap.data()?.dataRevision || 0) : 0;
     assertOptimisticRevision(expectedRevision, liveRevision);
+    const nextRev = Math.max(Date.now(), liveRevision + 1);
+    lastSelfWrittenRevision = nextRev;
     tx.set(
       metaRef,
       {
-        dataRevision: Math.max(Date.now(), liveRevision + 1),
+        dataRevision: nextRev,
         updatedAt: nowIsoVN(),
         updatedBy: actorEmail,
         schemaVersion: 1,
@@ -1972,7 +1994,7 @@ export const firebaseProvider: DataProvider = {
           return;
         }
         const rev = Number(snap.data()?.dataRevision || 0);
-        if (rev > 0) onRevision(rev);
+        if (rev > 0 && rev !== lastSelfWrittenRevision) onRevision(rev);
       },
       () => {
         // Ignore transient offline snapshot listener error

@@ -1,4 +1,4 @@
-import { ExternalLink, QrCode, Receipt } from 'lucide-react';
+import { ExternalLink, QrCode, Receipt, RotateCcw } from 'lucide-react';
 import type {
   Attendance,
   BadmintonCostDetail,
@@ -25,6 +25,7 @@ export interface SessionDetailPanelProps {
   onOpenQr?: (data: VietQRModalData) => void;
   onMarkBadmintonPaid?: (att: Attendance, creditorId: string) => void;
   onMarkDrinkingPaid?: (att: Attendance, receiverId: string) => void;
+  onUndoAttendancePaid?: (att: Attendance, session: Session) => void;
 }
 
 /** Hiển thị chi tiết chi phí, món ăn, hóa đơn và danh sách người tham gia của một buổi. */
@@ -41,6 +42,7 @@ export function SessionDetailPanel({
   onOpenQr,
   onMarkBadmintonPaid,
   onMarkDrinkingPaid,
+  onUndoAttendancePaid,
 }: SessionDetailPanelProps) {
   const isBadminton = session.type === 'BADMINTON';
 
@@ -258,11 +260,27 @@ export function SessionDetailPanel({
                       a.fee_amount === 0 ? (
                         <span className="text-[11px] text-slate-400 shrink-0">Hóa đơn tháng</span>
                       ) : a.is_paid ? (
-                        <span className="text-[11px] font-semibold text-emerald-700 shrink-0">
-                          {session.billing_mode === 'AD_HOC' && a.member_id === session.payer_id
-                            ? 'Người ứng tiền'
-                            : `Đã trả (${formatVND(a.fee_amount)})`}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[11px] font-semibold text-emerald-700">
+                            {session.billing_mode === 'AD_HOC' && a.member_id === session.payer_id
+                              ? 'Người ứng tiền'
+                              : `Đã trả (${formatVND(a.fee_amount)})`}
+                          </span>
+                          {isEditor &&
+                            onUndoAttendancePaid &&
+                            !(session.billing_mode === 'AD_HOC' && a.member_id === session.payer_id) && (
+                              <button
+                                type="button"
+                                onClick={() => onUndoAttendancePaid(a, session)}
+                                disabled={Boolean(busyKey)}
+                                title="Hoàn tác trạng thái đã trả"
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-600 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Hoàn tác</span>
+                              </button>
+                            )}
+                        </div>
                       ) : (
                         <div className="flex items-center gap-1 shrink-0">
                           <span className="text-[11px] font-semibold text-rose-600">
@@ -292,13 +310,29 @@ export function SessionDetailPanel({
                         </div>
                       )
                     ) : a.is_paid ? (
-                      <span className="text-[11px] font-semibold text-emerald-700 shrink-0">
-                        {a.settlement_id
-                          ? 'Đã tất toán'
-                          : drinkNet === 0
-                          ? 'Hòa (0đ)'
-                          : 'Đã tất toán'}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[11px] font-semibold text-emerald-700">
+                          {a.settlement_id
+                            ? 'Đã tất toán'
+                            : drinkNet === 0
+                            ? 'Hòa (0đ)'
+                            : 'Đã tất toán'}
+                        </span>
+                        {isEditor &&
+                          onUndoAttendancePaid &&
+                          (Boolean(a.settlement_id) || drinkNet !== 0) && (
+                            <button
+                              type="button"
+                              onClick={() => onUndoAttendancePaid(a, session)}
+                              disabled={Boolean(busyKey)}
+                              title="Hoàn tác tất toán khoản nhậu"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-slate-100 hover:bg-rose-50 hover:text-rose-700 text-slate-600 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Hoàn tác</span>
+                            </button>
+                          )}
+                      </div>
                     ) : drinkNet < 0 ? (
                       <span className="text-[11px] font-bold text-emerald-700 shrink-0">
                         Nhận {formatVND(-drinkNet)}

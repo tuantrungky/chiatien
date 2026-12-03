@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Home, LogOut, ShieldAlert } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 
 interface ExitGuardHistoryState {
   __clnExitBase?: boolean;
@@ -16,6 +17,8 @@ interface ExitGuardHistoryState {
  * hiển thị hộp thoại xác nhận "Ở lại ứng dụng" hoặc "Thoát".
  */
 export function MobileExitGuard() {
+  const { isAdmin } = useAuth();
+  const homePath = isAdmin ? '/' : '/calendar';
   const location = useLocation();
   const navigate = useNavigate();
   const [showModal, setShowModal] = useState(false);
@@ -78,8 +81,8 @@ export function MobileExitGuard() {
 
   const handleGoHome = useCallback(() => {
     setShowModal(false);
-    navigate('/');
-  }, [navigate]);
+    navigate(homePath);
+  }, [navigate, homePath]);
 
   const handleConfirmExit = useCallback(() => {
     exitingRef.current = true;
@@ -100,7 +103,7 @@ export function MobileExitGuard() {
 
   if (!showModal) return null;
 
-  const isNotHome = location.pathname !== '/';
+  const isNotHome = location.pathname !== homePath;
 
   return createPortal(
     <div

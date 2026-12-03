@@ -2158,4 +2158,47 @@ describe('domainEngine - SheetService.gs Parity', () => {
     expect(debtsAfterUndo.badminton.paidMonthlyDues?.some((d) => d.due_id === due.due_id)).toBe(false);
     expect(debtsAfterUndo.badminton.monthlyDues.some((d) => d.due_id === due.due_id)).toBe(true);
   });
+
+  it('planUpdateAttendanceDebt với isPaid: false hoàn tác được khoản đã thu ngay (settlement_id rỗng) về chưa thu', () => {
+    let ds = createTestDataset();
+
+    // Tạo buổi cầu với khách vãng lai đã đóng ngay tại chỗ (paidImmediately: true -> settlement_id rỗng)
+    const sessionPlan = planCreateSession(
+      ds,
+      {
+        type: 'BADMINTON',
+        date: '2026-11-20',
+        title: 'Test buổi hoàn tác nhanh',
+        totalAmount: 200000,
+        attendeeIds: ['MEM_001'],
+        new_guests: [{ name: 'Khách Vãng Lai Test Undo', paidImmediately: true }],
+      },
+      'admin@test.com'
+    );
+    ds = applyMutationPlanToDataset(ds, sessionPlan);
+    const guestId = sessionPlan.result.createdMembers[0].member_id;
+    const createdAtt = ds.attendance.find(
+      (a) => a.session_id === sessionPlan.result.session.session_id && a.member_id === guestId
+    )!;
+    expect(createdAtt).toBeDefined();
+    expect(createdAtt.is_paid).toBe(true);
+    expect(createdAtt.settlement_id).toBe('');
+
+    const debtsBefore = buildDebtsData(ds);
+    expect(debtsBefore.badminton.guestDues.some((g) => g.attendance_id === createdAtt.attendance_id)).toBe(false);
+
+    // Hoàn tác trạng thái đã đóng trực tiếp từ chi tiết buổi
+    const undoPlan = planUpdateAttendanceDebt(ds, {
+      attendanceId: createdAtt.attendance_id,
+      isPaid: false,
+    });
+    ds = applyMutationPlanToDataset(ds, undoPlan);
+
+    const updatedAtt = ds.attendance.find((a) => a.attendance_id === createdAtt.attendance_id)!;
+    expect(updatedAtt.is_paid).toBe(false);
+    expect(updatedAtt.paid_at).toBe('');
+
+    const debtsAfter = buildDebtsData(ds);
+    expect(debtsAfter.badminton.guestDues.some((g) => g.attendance_id === createdAtt.attendance_id)).toBe(true);
+  });
 });

@@ -62,8 +62,6 @@ import {
 export { ApiClientError };
 export type { DbProviderMode };
 
-export const IS_MOCK_MODE = getActiveProviderMode() === 'mock';
-
 export function isMockMode(): boolean {
   return getActiveProviderMode() === 'mock';
 }
@@ -89,12 +87,6 @@ async function resolveProvider(
     return mockProviderPromise;
   }
   return gasProvider;
-}
-
-export function getActiveProvider(
-  mode: DbProviderMode = getActiveProviderMode()
-): Promise<DataProvider> {
-  return resolveProvider(mode);
 }
 
 export function subscribeClubChanges(onRevision: (rev: number) => void): () => void {

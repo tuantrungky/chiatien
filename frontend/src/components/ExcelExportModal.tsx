@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import {
-  AlertCircle,
   Calendar,
   Download,
   FileSpreadsheet,
@@ -49,17 +48,11 @@ export function ExcelExportModal({
   defaultMemberId,
   onClose,
 }: ExcelExportModalProps) {
-  const { isEditor, editor, myMemberId } = useAuth();
+  const { myMemberId } = useAuth();
   const toast = useToast();
   const todayStr = getTodayDateStr();
 
-  const lockedSelfMemberId = !isEditor ? String(editor?.linkedMemberId || '').trim() : '';
-  const effectiveSelfId = lockedSelfMemberId || myMemberId || '';
-
-  const [scope, setScope] = useState<ExcelExportScope>(() => {
-    if (!isEditor) return 'PERSONAL';
-    return defaultScope || 'CLUB';
-  });
+  const [scope, setScope] = useState<ExcelExportScope>(() => defaultScope || 'CLUB');
   const [includePerMemberSheets, setIncludePerMemberSheets] = useState<boolean>(false);
 
   const sortedMembers = useMemo(
@@ -73,10 +66,9 @@ export function ExcelExportModal({
     [members]
   );
 
-  const [selectedMemberId, setSelectedMemberId] = useState<string>(() => {
-    if (!isEditor) return effectiveSelfId;
-    return defaultMemberId || effectiveSelfId || sortedMembers[0]?.member_id || '';
-  });
+  const [selectedMemberId, setSelectedMemberId] = useState<string>(
+    () => defaultMemberId || myMemberId || sortedMembers[0]?.member_id || ''
+  );
 
   const [periodMode, setPeriodMode] = useState<ExcelPeriodMode>(defaultPeriodMode);
   const [refDate, setRefDate] = useState<string>(() => defaultRefDate || todayStr);
@@ -105,22 +97,13 @@ export function ExcelExportModal({
     [periodMode, refDate, startDate, endDate, month, quarter, year]
   );
 
-  const effectivePersonalId = isEditor ? selectedMemberId : lockedSelfMemberId || myMemberId || '';
-  const targetPersonalMember = members.find((m) => m.member_id === effectivePersonalId);
-
-  const memberNeedsAdminEmailLink = !isEditor && !lockedSelfMemberId;
-  const canExportPersonal = isEditor
-    ? Boolean(effectivePersonalId)
-    : Boolean(lockedSelfMemberId);
+  const effectivePersonalId = selectedMemberId;
+  const canExportPersonal = Boolean(effectivePersonalId);
 
   const handleDownload = async () => {
     if (busy) return;
     if (scope === 'PERSONAL' && !canExportPersonal) {
-      toast.error(
-        !isEditor
-          ? 'Tài khoản của bạn chưa được gắn tên thành viên nên chưa thể xuất sao kê cá nhân.'
-          : 'Vui lòng chọn thành viên cần xuất.'
-      );
+      toast.error('Vui lòng chọn thành viên cần xuất.');
       return;
     }
 
@@ -132,16 +115,16 @@ export function ExcelExportModal({
       ]);
 
       const { buffer, filename } =
-        scope === 'CLUB' && isEditor
+        scope === 'CLUB'
           ? await excelMod.generateClubExcelBuffer(dataset, resolvedRange, {
-              isEditor,
+              isEditor: true,
               includePerMemberSheets,
             })
           : await excelMod.generatePersonalExcelBuffer(
               dataset,
               effectivePersonalId,
               resolvedRange,
-              { isEditor }
+              { isEditor: true }
             );
 
       excelMod.triggerExcelDownload(buffer, filename);
@@ -190,118 +173,90 @@ export function ExcelExportModal({
         </div>
 
         {/* 1. PHẠM VI XUẤT */}
-        {isEditor ? (
-          <div className="space-y-2.5">
-            <p className="text-xs font-bold text-slate-800">1. Chọn phạm vi dữ liệu xuất</p>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setScope('CLUB')}
-                className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                  scope === 'CLUB'
-                    ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
-                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+        <div className="space-y-2.5">
+          <p className="text-xs font-bold text-slate-800">1. Chọn phạm vi dữ liệu xuất</p>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setScope('CLUB')}
+              className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                scope === 'CLUB'
+                  ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-bold text-xs">
+                <Users className="w-4 h-4 shrink-0" />
+                <span>Tổng hợp CLB (8 Sheet)</span>
+              </div>
+              <p
+                className={`text-[10px] mt-1 leading-snug ${
+                  scope === 'CLUB' ? 'text-emerald-100' : 'text-slate-500'
                 }`}
               >
-                <div className="flex items-center gap-1.5 font-bold text-xs">
-                  <Users className="w-4 h-4 shrink-0" />
-                  <span>Tổng hợp CLB (8 Sheet)</span>
-                </div>
-                <p
-                  className={`text-[10px] mt-1 leading-snug ${
-                    scope === 'CLUB' ? 'text-emerald-100' : 'text-slate-500'
-                  }`}
-                >
-                  5 Quỹ, Thu/Chi từng người, Điểm danh, Kho cầu...
-                </p>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setScope('PERSONAL')}
-                className={`p-3 rounded-xl border text-left transition cursor-pointer ${
-                  scope === 'PERSONAL'
-                    ? 'bg-sky-700 text-white border-sky-700 shadow-xs'
-                    : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 font-bold text-xs">
-                  <User className="w-4 h-4 shrink-0" />
-                  <span>Sao kê 1 thành viên</span>
-                </div>
-                <p
-                  className={`text-[10px] mt-1 leading-snug ${
-                    scope === 'PERSONAL' ? 'text-sky-100' : 'text-slate-500'
-                  }`}
-                >
-                  File riêng 3 sheet Thu/Chi/Nợ của 1 người (gửi Zalo).
-                </p>
-              </button>
-            </div>
-
-            {scope === 'CLUB' ? (
-              <label className="flex items-start gap-2.5 rounded-xl bg-slate-50 border border-slate-200 p-3 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={includePerMemberSheets}
-                  onChange={(e) => setIncludePerMemberSheets(e.target.checked)}
-                  className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
-                />
-                <div className="text-xs">
-                  <p className="font-bold text-slate-800">
-                    Tách thêm mỗi thành viên thành 1 sheet riêng
-                  </p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">
-                    Ngoài bảng tổng hợp <code>Theo_Tung_Nguoi</code>, tạo thêm tab riêng cho từng người ngay trong file Excel này.
-                  </p>
-                </div>
-              </label>
-            ) : (
-              <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
-                  Chọn thành viên cần xuất sao kê
-                </label>
-                <select
-                  value={selectedMemberId}
-                  onChange={(e) => setSelectedMemberId(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-900"
-                >
-                  {sortedMembers.map((m) => (
-                    <option key={m.member_id} value={m.member_id}>
-                      {m.name} ({m.type === 'MAIN' ? 'Cố định' : 'Vãng lai'})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-          </div>
-        ) : (
-          /* MEMBER THƯỜNG: CHỈ XUẤT SAO KÊ CÁ NHÂN CỦA CHÍNH MÌNH */
-          <div className="rounded-2xl bg-sky-50 border border-sky-200 p-3.5 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-bold text-sky-900">
-              <User className="w-4 h-4 text-sky-700 shrink-0" />
-              <span>Sao kê cá nhân của bạn</span>
-            </div>
-            {memberNeedsAdminEmailLink ? (
-              <div className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
-                <div className="space-y-1">
-                  <p>
-                    Email <strong>{editor?.email}</strong> chưa được Admin gán vào hồ sơ thành viên CLB nên hệ thống tạm khóa xuất Excel để bảo mật dữ liệu người khác.
-                  </p>
-                  <p className="text-[11px] text-amber-700">
-                    Hãy liên hệ Thủ quỹ / Admin để gán Gmail của bạn trong Cài đặt → Thành viên, hoặc chọn tên của bạn ở hộp thoại liên kết tài khoản.
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <p className="text-xs text-sky-800">
-                Xuất chi tiết Thu / Chi / Cầu tháng / Góp cầu của riêng{' '}
-                <strong>{targetPersonalMember?.name || editor?.name}</strong> (được bảo vệ theo tài khoản Google đang đăng nhập).
+                5 Quỹ, Thu/Chi từng người, Điểm danh, Kho cầu...
               </p>
-            )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setScope('PERSONAL')}
+              className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                scope === 'PERSONAL'
+                  ? 'bg-sky-700 text-white border-sky-700 shadow-xs'
+                  : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-bold text-xs">
+                <User className="w-4 h-4 shrink-0" />
+                <span>Sao kê 1 thành viên</span>
+              </div>
+              <p
+                className={`text-[10px] mt-1 leading-snug ${
+                  scope === 'PERSONAL' ? 'text-sky-100' : 'text-slate-500'
+                }`}
+              >
+                File riêng 3 sheet Thu/Chi/Nợ của 1 người (gửi Zalo).
+              </p>
+            </button>
           </div>
-        )}
+
+          {scope === 'CLUB' ? (
+            <label className="flex items-start gap-2.5 rounded-xl bg-slate-50 border border-slate-200 p-3 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includePerMemberSheets}
+                onChange={(e) => setIncludePerMemberSheets(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-emerald-700 shrink-0"
+              />
+              <div className="text-xs">
+                <p className="font-bold text-slate-800">
+                  Tách thêm mỗi thành viên thành 1 sheet riêng
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Ngoài bảng tổng hợp <code>Theo_Tung_Nguoi</code>, tạo thêm tab riêng cho từng người ngay trong file Excel này.
+                </p>
+              </div>
+            </label>
+          ) : (
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                Chọn thành viên cần xuất sao kê
+              </label>
+              <select
+                value={selectedMemberId}
+                onChange={(e) => setSelectedMemberId(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-900"
+              >
+                {sortedMembers.map((m) => (
+                  <option key={m.member_id} value={m.member_id}>
+                    {m.name} ({m.type === 'MAIN' ? 'Cố định' : 'Vãng lai'})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
 
         {/* 2. KHOẢNG THỜI GIAN */}
         <div className="space-y-2.5">

@@ -37,9 +37,11 @@ import { PaymentHistoryTab } from '../components/debts/PaymentHistoryTab';
 import { DebtFilterBar } from '../components/DebtFilterBar';
 import { MyDebtFilterBar } from '../components/MyDebtFilterBar';
 import { OverdueBadge } from '../components/OverdueBadge';
+import { SessionDetailPanel } from '../components/SessionDetailPanel';
 import type { VietQRModalData } from '../components/VietQRModal';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { useSessionDetailActions } from '../hooks/useSessionDetailActions';
 import {
   confirmPayment,
   deleteManualDebt,
@@ -51,13 +53,11 @@ import {
 } from '../services/api';
 import type {
   Attendance,
-  BadmintonCostDetail,
   BootstrapData,
   FundAccountId,
   ManualDebtItem,
   SeparatedDebtsData,
   Session,
-  SessionDetailData,
   SimplifiedDebtResult,
 } from '../types';
 import { formatDateVN, formatShortDateVN, getTodayDateStr } from '../utils/dateFilters';
@@ -135,13 +135,35 @@ export function DebtsAndSessionsPage({
   const [sessionFilter, setSessionFilter] = useState<SessionTypeFilter>(() =>
     parseSessionFilterParam(searchParams.get('type'))
   );
+  const [sessionStatusFilter, setSessionStatusFilter] = useState<'ALL' | 'UNPAID' | 'PAID'>('ALL');
   const [sessionSearch, setSessionSearch] = useState<string>('');
   const [sessionPayerId, setSessionPayerId] = useState<string>('');
   const [sessionDateFilter, setSessionDateFilter] = useState<string>('');
-  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
-  const [sessionDetailCache, setSessionDetailCache] = useState<Record<string, SessionDetailData>>({});
-  const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
   const pendingScrollSessionIdRef = useRef<string | null>(null);
+
+  const membersMap = useMemo(() => {
+    const map = new Map<string, BootstrapData['members'][number]>();
+    for (const m of bootstrap?.members || []) map.set(m.member_id, m);
+    return map;
+  }, [bootstrap?.members]);
+
+  const {
+    expandedSessionId,
+    setExpandedSessionId,
+    sessionDetailCache,
+    setSessionDetailCache,
+    loadingSessionId,
+    setLoadingSessionId,
+    busyKey: sessionDetailBusyKey,
+    toggleSessionDetail: handleToggleSessionDetail,
+    markBadmintonPaid: handleInlineMarkBadmintonPaid,
+    markDrinkingPaid: handleInlineMarkDrinkingPaid,
+    undoAttendancePaid: handleInlineUndoAttendancePaid,
+  } = useSessionDetailActions({
+    membersMap,
+    defaultTreasurerId: debts?.treasurerMemberId || bootstrap?.settings.treasurer_member_id || '',
+    onRefreshAll,
+  });
 
   useEffect(() => {
     const tabParam = searchParams.get('tab');
@@ -182,7 +204,8 @@ export function DebtsAndSessionsPage({
           sourceParam === 'FIXED' ||
           sourceParam === 'ADHOC' ||
           sourceParam === 'GUEST' ||
-          sourceParam === 'DRINKING'
+          sourceParam === 'DRINKING' ||
+          sourceParam === 'MANUAL'
             ? sourceParam
             : 'ALL';
         setDebtFilters((prev) => ({
@@ -357,6 +380,14 @@ export function DebtsAndSessionsPage({
           return false;
         }
       }
+      const unpaidCount =
+        s.type === 'DRINKING'
+          ? (unpaidDrinkingBySession.get(s.session_id) || []).filter(
+              (a) => (a.net_amount || 0) > 0
+            ).length
+          : unpaidBadmintonGuestBySession.get(s.session_id) || 0;
+      if (sessionStatusFilter === 'UNPAID' && unpaidCount === 0) return false;
+      if (sessionStatusFilter === 'PAID' && unpaidCount > 0) return false;
       if (qNorm) {
         const haystack = normalizeViText(
           `${s.title} ${s.receipt_summary || ''} ${s.note || ''} ${s.payer_name || ''}`
@@ -365,26 +396,16 @@ export function DebtsAndSessionsPage({
       }
       return true;
     });
-  }, [sessions, sessionFilter, sessionPayerId, sessionDateFilter, sessionSearch]);
-
-  const handleToggleSessionDetail = async (sessionId: string, forceReload = false) => {
-    if (!forceReload && expandedSessionId === sessionId) {
-      setExpandedSessionId(null);
-      return;
-    }
-    setExpandedSessionId(sessionId);
-    if (forceReload || !sessionDetailCache[sessionId]) {
-      setLoadingSessionId(sessionId);
-      try {
-        const detail = await fetchSessionDetail(sessionId);
-        setSessionDetailCache((prev) => ({ ...prev, [sessionId]: detail }));
-      } catch {
-        // Ignore
-      } finally {
-        setLoadingSessionId(null);
-      }
-    }
-  };
+  }, [
+    sessions,
+    sessionFilter,
+    sessionStatusFilter,
+    sessionPayerId,
+    sessionDateFilter,
+    sessionSearch,
+    unpaidDrinkingBySession,
+    unpaidBadmintonGuestBySession,
+  ]);
 
   const openDebtManager = (
     memberId?: string,
@@ -484,30 +505,6 @@ export function DebtsAndSessionsPage({
       toast.success(
         `Đã xác nhận ${tr.fromMember.name} chuyển ${formatVND(tr.amount)} cho ${tr.toMember.name}.`
       );
-    } catch (err) {
-      setActionError(handleApiError(err));
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleMarkDrinkingAttPaid = async (att: Attendance, receiverId: string) => {
-    if (!isAdmin || !idToken || busyKey) return;
-    setBusyKey(att.attendance_id);
-    setActionError(null);
-    try {
-      await confirmPayment(idToken, {
-        category: 'DRINKING',
-        mode: 'ITEMS',
-        fromMemberId: att.member_id,
-        toMemberId: receiverId,
-        attendanceIds: [att.attendance_id],
-        amount: Math.abs(att.net_amount || att.fee_amount),
-        method: 'CASH',
-      });
-      await handleToggleSessionDetail(att.session_id, true);
-      await onRefreshAll();
-      toast.success(`Đã gạch nợ nhậu cho ${att.member_name || att.member_id}.`);
     } catch (err) {
       setActionError(handleApiError(err));
     } finally {
@@ -642,6 +639,12 @@ export function DebtsAndSessionsPage({
     setDebtFilters(next);
     setShowAllBadminton(false);
     setShowAllDrinking(false);
+    if (
+      countActiveDebtFilters(next) === 0 &&
+      (searchParams.get('date') || searchParams.get('source'))
+    ) {
+      setSearchParams({}, { replace: true });
+    }
   };
 
   const handleChangeDebtViewMode = (mode: 'ALL' | 'MINE') => {
@@ -1879,6 +1882,29 @@ export function DebtsAndSessionsPage({
                   {pill.label}
                 </button>
               ))}
+              <span className="h-4 w-px bg-slate-200 shrink-0 mx-0.5" aria-hidden="true" />
+              {[
+                { id: 'ALL' as const, label: 'Mọi trạng thái' },
+                { id: 'UNPAID' as const, label: 'Còn nợ' },
+                { id: 'PAID' as const, label: 'Đã đủ' },
+              ].map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setSessionStatusFilter(st.id)}
+                  className={`shrink-0 px-2.5 py-1.5 rounded-full text-xs font-semibold transition cursor-pointer ${
+                    sessionStatusFilter === st.id
+                      ? st.id === 'UNPAID'
+                        ? 'bg-rose-600 text-white shadow-xs'
+                        : st.id === 'PAID'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'bg-slate-800 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200/80'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1918,6 +1944,7 @@ export function DebtsAndSessionsPage({
             </div>
 
             {(sessionFilter !== 'ALL' ||
+              sessionStatusFilter !== 'ALL' ||
               sessionSearch.trim() !== '' ||
               sessionPayerId !== '' ||
               sessionDateFilter !== '') && (
@@ -1933,6 +1960,7 @@ export function DebtsAndSessionsPage({
                   type="button"
                   onClick={() => {
                     handleSelectSessionFilter('ALL');
+                    setSessionStatusFilter('ALL');
                     setSessionSearch('');
                     setSessionPayerId('');
                     setSessionDateFilter('');
@@ -1961,15 +1989,6 @@ export function DebtsAndSessionsPage({
                 const isExpanded = expandedSessionId === s.session_id;
                 const detail = sessionDetailCache[s.session_id];
                 const isBadminton = s.type === 'BADMINTON';
-
-                let parsedCost: BadmintonCostDetail | null = null;
-                if (isBadminton && s.cost_detail) {
-                  try {
-                    parsedCost = JSON.parse(s.cost_detail) as BadmintonCostDetail;
-                  } catch {
-                    parsedCost = null;
-                  }
-                }
 
                 return (
                   <div
@@ -2147,168 +2166,27 @@ export function DebtsAndSessionsPage({
                     </div>
 
                     {isExpanded && (
-                      <div className="bg-slate-50 border-t border-slate-100 px-4 py-3 space-y-3">
-                        {isBadminton && parsedCost && (
-                          <div className="bg-white rounded-xl p-3 border border-slate-200/80 text-xs space-y-1">
-                            <p className="font-bold text-slate-700">Chi tiết chi phí buổi cầu:</p>
-                            {parsedCost.courtLines.map((cl, i) => (
-                              <p key={i} className="text-slate-600">
-                                • {cl.label}: {cl.courts} sân × {cl.hours}h ×{' '}
-                                {formatVND(cl.pricePerHour)} ={' '}
-                                <span className="font-semibold">
-                                  {formatVND(cl.amount ?? cl.courts * cl.hours * cl.pricePerHour)}
-                                </span>
-                              </p>
-                            ))}
-                            <p className="text-slate-600">
-                              • Cầu: {s.shuttle_qty} quả ={' '}
-                              <span className="font-semibold">{formatVND(s.shuttle_amount)}</span>
-                              {parsedCost.shuttleSource === 'CLUB_FUND' && s.shuttle_amount > 0 && (
-                                <span className="ml-1.5 text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
-                                  Cầu Quỹ nhóm
-                                </span>
-                              )}
-                              {s.other_amount > 0 && ` • Khác: ${formatVND(s.other_amount)}`}
-                            </p>
-                          </div>
-                        )}
-
-                        {loadingSessionId === s.session_id ? (
-                          <p className="text-xs text-slate-500">Đang tải chi tiết...</p>
-                        ) : detail ? (
-                          <>
-                            {!isBadminton && (
-                              detail.items.length > 0 ? (
-                                <div className="bg-white rounded-xl p-3 border border-slate-200/80 text-xs space-y-1">
-                                  <p className="font-bold text-slate-700">Người ứng tiền &amp; góp món:</p>
-                                  {detail.items.map((it) => (
-                                    <div
-                                      key={it.item_id}
-                                      className="flex items-center justify-between text-slate-600"
-                                    >
-                                      <span>
-                                        • <span className="font-semibold text-orange-700">{it.member_name}</span>:{' '}
-                                        {it.item_name}
-                                      </span>
-                                      <span className="font-bold text-slate-900">
-                                        {formatVND(it.amount)}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              ) : (s.payer_name || s.payer_id) ? (
-                                <div className="bg-white rounded-xl px-3 py-2 border border-slate-200/80 text-xs text-slate-700">
-                                  Người ứng tiền bữa nhậu:{' '}
-                                  <span className="font-bold text-orange-700">
-                                    {s.payer_name || memberNameById.get(s.payer_id) || s.payer_id}
-                                  </span>
-                                </div>
-                              ) : null
-                            )}
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                              {detail.attendances.map((a) => {
-                                const drinkNet = a.net_amount ?? a.fee_amount;
-                                return (
-                                  <div
-                                    key={a.attendance_id}
-                                    className="flex items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200/70 text-xs"
-                                  >
-                                    <div className="flex items-center gap-1.5 min-w-0">
-                                      <span className="font-semibold text-slate-800 truncate">
-                                        {a.member_name || a.member_id}
-                                      </span>
-                                      {a.member_type_snapshot === 'GUEST' && (
-                                        <span className="text-[10px] font-semibold bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded shrink-0">
-                                          Vãng lai
-                                        </span>
-                                      )}
-                                    </div>
-
-                                    {isBadminton ? (
-                                      a.fee_amount === 0 ? (
-                                        <span className="text-slate-400 shrink-0">Hóa đơn tháng</span>
-                                      ) : a.is_paid ? (
-                                        <span className="font-semibold text-emerald-700 shrink-0">
-                                          {s.billing_mode === 'AD_HOC' && a.member_id === s.payer_id
-                                            ? 'Người ứng tiền'
-                                            : `Đã trả (${formatVND(a.fee_amount)})`}
-                                        </span>
-                                      ) : (
-                                        <div className="flex items-center gap-1.5 shrink-0">
-                                          <span className="font-semibold text-rose-600">
-                                            Nợ {formatVND(a.fee_amount)}
-                                          </span>
-                                          {isAdmin && (
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                void handleMarkGuestDuePaid(
-                                                  a.attendance_id,
-                                                  a.member_id,
-                                                  a.fee_amount,
-                                                  a.member_name || a.member_id,
-                                                  a.session_id,
-                                                  a.creditor_id || s.payer_id
-                                                )
-                                              }
-                                              disabled={Boolean(busyKey)}
-                                              className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
-                                            >
-                                              Đã thu
-                                            </button>
-                                          )}
-                                        </div>
-                                      )
-                                    ) : a.is_paid ? (
-                                      <span className="font-semibold text-emerald-700 shrink-0">
-                                        {a.settlement_id
-                                          ? 'Đã tất toán'
-                                          : drinkNet === 0
-                                          ? 'Hòa (0đ)'
-                                          : 'Đã tất toán'}
-                                      </span>
-                                    ) : drinkNet < 0 ? (
-                                      <span className="font-bold text-emerald-700 shrink-0">
-                                        Nhận {formatVND(-drinkNet)}
-                                      </span>
-                                    ) : (
-                                      <div className="flex items-center gap-1.5 shrink-0">
-                                        <span className="font-bold text-rose-600">
-                                          Trả {formatVND(drinkNet)}
-                                        </span>
-                                        {isAdmin && (
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              const creditors = detail.attendances
-                                                .filter((att) => (att.net_amount || 0) < 0)
-                                                .sort((x, y) => (x.net_amount || 0) - (y.net_amount || 0));
-                                              const preferredCreditor =
-                                                creditors.find((c) => c.member_id === s.payer_id)?.member_id ||
-                                                creditors[0]?.member_id ||
-                                                s.payer_id ||
-                                                debts?.treasurerMemberId ||
-                                                '';
-                                              void handleMarkDrinkingAttPaid(a, preferredCreditor);
-                                            }}
-                                            disabled={Boolean(busyKey)}
-                                            className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-bold cursor-pointer"
-                                          >
-                                            Đã thu
-                                          </button>
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </>
-                        ) : (
-                          <p className="text-xs text-slate-400">Không có dữ liệu chi tiết.</p>
-                        )}
-                      </div>
+                      <SessionDetailPanel
+                        session={s}
+                        detail={detail}
+                        loading={loadingSessionId === s.session_id}
+                        membersMap={membersMap}
+                        myMemberId={myMemberId}
+                        isEditor={isAdmin}
+                        treasurer={treasurer}
+                        settings={bootstrap?.settings}
+                        busyKey={sessionDetailBusyKey || busyKey}
+                        onOpenQr={onOpenQr}
+                        onMarkBadmintonPaid={(att, creditorId) =>
+                          void handleInlineMarkBadmintonPaid(att, creditorId)
+                        }
+                        onMarkDrinkingPaid={(att, receiverId) =>
+                          void handleInlineMarkDrinkingPaid(att, receiverId)
+                        }
+                        onUndoAttendancePaid={(att, sess) =>
+                          void handleInlineUndoAttendancePaid(att, sess)
+                        }
+                      />
                     )}
                   </div>
                 );

@@ -5573,7 +5573,8 @@ export function planUpdateAttendanceDebt(
       payload.feeAmount !== undefined
         ? Math.max(0, Math.round(Number(payload.feeAmount) || 0))
         : Math.round(Number(att.fee_amount) || 0);
-    const nextPaid = nextFee === 0;
+    const nextPaid =
+      payload.isPaid !== undefined ? Boolean(payload.isPaid) || nextFee === 0 : nextFee === 0;
     updatedAtt = {
       ...att,
       session_date: nextDate,
@@ -5599,8 +5600,13 @@ export function planUpdateAttendanceDebt(
     const nextNet =
       payload.netAmount !== undefined
         ? Math.round(Number(payload.netAmount) || 0)
+        : payload.isPaid === false && oldNet === 0 && nextFee > 0
+        ? Math.max(0, nextFee - nextContributed)
+        : payload.netAmount !== undefined
+        ? Math.round(Number(payload.netAmount) || 0)
         : nextFee - nextContributed;
-    const nextPaid = nextNet === 0;
+    const nextPaid =
+      payload.isPaid !== undefined ? Boolean(payload.isPaid) || nextNet === 0 : nextNet === 0;
 
     updatedAtt = {
       ...att,

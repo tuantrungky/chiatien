@@ -2,7 +2,6 @@ import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle } from 'lucide-react';
 import { ClubAccessGate } from './components/ClubAccessGate';
-import { ExcelExportModal } from './components/ExcelExportModal';
 import { GlobalSavingOverlay } from './components/GlobalSavingOverlay';
 import { Layout, type ActiveTab } from './components/Layout';
 import { MemberIdentityModal } from './components/MemberIdentityModal';
@@ -34,6 +33,9 @@ const CreateSessionPage = lazy(() =>
 );
 const SettingsPage = lazy(() =>
   import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage }))
+);
+const ExcelExportModal = lazy(() =>
+  import('./components/ExcelExportModal').then((m) => ({ default: m.ExcelExportModal }))
 );
 
 const TAB_PATHS: Record<ActiveTab, string> = {
@@ -218,6 +220,19 @@ export default function App() {
 
       {loading ? (
         <SkeletonLoader />
+      ) : !bootstrap && error ? (
+        <div className="bg-white rounded-3xl border border-rose-200 p-6 sm:p-8 text-center shadow-sm">
+          <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto mb-3" />
+          <p className="text-base font-bold text-slate-900">Không tải được dữ liệu câu lạc bộ</p>
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">{error}</p>
+          <button
+            type="button"
+            onClick={() => void handleManualRefresh()}
+            className="mt-4 inline-flex items-center justify-center rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold px-4 py-2.5 transition-colors"
+          >
+            Thử tải lại
+          </button>
+        </div>
       ) : (
         <Suspense fallback={<SkeletonLoader />}>
           <Routes>
@@ -439,13 +454,15 @@ export default function App() {
       <MobileExitGuard />
 
       {isAdmin && exportOpen && (
-        <ExcelExportModal
-          members={bootstrap?.members || []}
-          defaultPeriodMode={activeTab === 'dashboard' ? periodType : 'MONTH'}
-          defaultRefDate={refDate}
-          defaultMonth={activeMonth}
-          onClose={() => setExportOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <ExcelExportModal
+            members={bootstrap?.members || []}
+            defaultPeriodMode={activeTab === 'dashboard' ? periodType : 'MONTH'}
+            defaultRefDate={refDate}
+            defaultMonth={activeMonth}
+            onClose={() => setExportOpen(false)}
+          />
+        </Suspense>
       )}
 
       <GlobalSavingOverlay />

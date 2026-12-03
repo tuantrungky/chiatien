@@ -38,10 +38,8 @@ import { PeriodFilterBar } from '../components/PeriodFilterBar';
 import { SessionDetailPanel } from '../components/SessionDetailPanel';
 import type { VietQRModalData } from '../components/VietQRModal';
 import { useAuth } from '../contexts/AuthContext';
-import { useToast } from '../contexts/ToastContext';
-import { confirmPayment, fetchSessionDetail } from '../services/api';
+import { useSessionDetailActions } from '../hooks/useSessionDetailActions';
 import type {
-  Attendance,
   BootstrapData,
   DashboardData,
   Member,
@@ -51,7 +49,6 @@ import type {
   ScheduleDay,
   SeparatedDebtsData,
   Session,
-  SessionDetailData,
   SessionType,
   SimplifiedDebtResult,
 } from '../types';
@@ -131,8 +128,7 @@ export function DashboardPage({
   onGoToSessionDebts,
   onGoToSessionDetail,
 }: DashboardPageProps) {
-  const { isAdmin, idToken, myMemberId, setMyMemberId, handleApiError } = useAuth();
-  const toast = useToast();
+  const { isAdmin, myMemberId, setMyMemberId } = useAuth();
 
   const [showFormula, setShowFormula] = useState<boolean>(false);
   const [debtViewMode, setDebtViewMode] = useState<'ALL' | 'MINE'>('ALL');
@@ -156,11 +152,6 @@ export function DashboardPage({
     setSelectedBucketKey(null);
   }, [refDate]);
 
-  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
-  const [sessionDetailCache, setSessionDetailCache] = useState<Record<string, SessionDetailData>>({});
-  const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-
   const members = useMemo(() => bootstrap?.members || [], [bootstrap?.members]);
   const membersMap = useMemo(() => {
     const map = new Map<string, Member>();
@@ -172,6 +163,21 @@ export function DashboardPage({
     () => members.find((m) => m.member_id === bootstrap?.settings.treasurer_member_id),
     [members, bootstrap?.settings.treasurer_member_id]
   );
+
+  const {
+    expandedSessionId,
+    sessionDetailCache,
+    loadingSessionId,
+    busyKey,
+    toggleSessionDetail: handleToggleRecentDetail,
+    markBadmintonPaid: handleInlineMarkBadmintonPaid,
+    markDrinkingPaid: handleInlineMarkDrinkingPaid,
+    undoAttendancePaid: handleInlineUndoAttendancePaid,
+  } = useSessionDetailActions({
+    membersMap,
+    defaultTreasurerId: debts?.treasurerMemberId || treasurer?.member_id || '',
+    onRefreshAll,
+  });
 
   const filteredDebts = useMemo(
     () =>
@@ -387,71 +393,6 @@ export function DashboardPage({
     }
     return map;
   }, [debts]);
-
-  const handleToggleRecentDetail = async (sessionId: string, forceReload = false) => {
-    if (!forceReload && expandedSessionId === sessionId) {
-      setExpandedSessionId(null);
-      return;
-    }
-    setExpandedSessionId(sessionId);
-    if (forceReload || !sessionDetailCache[sessionId]) {
-      setLoadingSessionId(sessionId);
-      try {
-        const detail = await fetchSessionDetail(sessionId);
-        setSessionDetailCache((prev) => ({ ...prev, [sessionId]: detail }));
-      } catch {
-        // Ignore fetch failure
-      } finally {
-        setLoadingSessionId((curr) => (curr === sessionId ? null : curr));
-      }
-    }
-  };
-
-  const handleInlineMarkBadmintonPaid = async (att: Attendance, creditorId: string) => {
-    if (!isAdmin || !idToken || busyKey) return;
-    setBusyKey(att.attendance_id);
-    try {
-      await confirmPayment(idToken, {
-        category: 'BADMINTON',
-        mode: 'ITEMS',
-        fromMemberId: att.member_id,
-        toMemberId: creditorId || debts?.treasurerMemberId || treasurer?.member_id || '',
-        attendanceIds: [att.attendance_id],
-        amount: att.fee_amount,
-        method: 'CASH',
-      });
-      await handleToggleRecentDetail(att.session_id, true);
-      if (onRefreshAll) await onRefreshAll();
-      toast.success(`Đã thu ${formatVND(att.fee_amount)} của ${att.member_name || att.member_id}.`);
-    } catch (err) {
-      handleApiError(err);
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const handleInlineMarkDrinkingPaid = async (att: Attendance, receiverId: string) => {
-    if (!isAdmin || !idToken || busyKey) return;
-    setBusyKey(att.attendance_id);
-    try {
-      await confirmPayment(idToken, {
-        category: 'DRINKING',
-        mode: 'ITEMS',
-        fromMemberId: att.member_id,
-        toMemberId: receiverId,
-        attendanceIds: [att.attendance_id],
-        amount: Math.abs(att.net_amount || att.fee_amount),
-        method: 'CASH',
-      });
-      await handleToggleRecentDetail(att.session_id, true);
-      if (onRefreshAll) await onRefreshAll();
-      toast.success(`Đã gạch nợ nhậu cho ${att.member_name || att.member_id}.`);
-    } catch (err) {
-      handleApiError(err);
-    } finally {
-      setBusyKey(null);
-    }
-  };
 
   const formatCompactAxis = (v: number) => {
     if (v >= 1000000) return `${(v / 1000000).toFixed(1)}tr`;
@@ -1841,6 +1782,7 @@ export function DashboardPage({
                         onOpenQr={onOpenQr}
                         onMarkBadmintonPaid={handleInlineMarkBadmintonPaid}
                         onMarkDrinkingPaid={handleInlineMarkDrinkingPaid}
+                        onUndoAttendancePaid={handleInlineUndoAttendancePaid}
                       />
                       <div className="bg-slate-50 border-t border-slate-200/70 px-3 py-2 flex items-center justify-end gap-2 flex-wrap">
                         {unpaidCount > 0 && onGoToSessionDebts && (
