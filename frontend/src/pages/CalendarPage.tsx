@@ -572,8 +572,8 @@ export function CalendarPage({
           </div>
         )}
 
-        {/* Các buổi thực tế đã diễn ra trong ngày (Admin & Editor xem chi tiết buổi, chỉnh sửa buổi) */}
-        {canEditSchedule && selectedDaySessions.length > 0 && (
+        {/* Các buổi thực tế đã diễn ra trong ngày (Thành viên xem được toàn bộ, chỉ Admin/Editor sửa) */}
+        {selectedDaySessions.length > 0 && (
           <div className="space-y-2">
             <p className="text-[11px] font-bold text-slate-400 uppercase">Hoạt động thực tế</p>
             {selectedDaySessions.map((s) => {

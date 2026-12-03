@@ -1504,7 +1504,7 @@ export function SettingsPage({ members, settings, onRefreshAll }: SettingsPagePr
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   <strong>ADMIN</strong>: toàn quyền mọi module (lịch, công nợ, tài chính, cài đặt).{' '}
                   <strong>EDITOR</strong>: xem và thao tác đầy đủ trên <strong>Lịch tháng</strong> (lịch cố định, điểm danh &amp; ghi buổi, cầu phát sinh, buổi ăn nhậu).{' '}
-                  <strong>Thành viên</strong> (tài khoản không có trong danh sách): chỉ xem <strong>Lịch tháng</strong>.
+                  <strong>Thành viên</strong> (tài khoản không có trong danh sách): chỉ xem toàn bộ trong <strong>Lịch tháng</strong> (không tạo/chỉnh sửa).
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">

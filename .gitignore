@@ -2,7 +2,6 @@
 node_modules/
 dist/
 *.tsbuildinfo
-docs/
 
 # Local environment secrets (giữ lại .env.example)
 .env
@@ -18,3 +17,6 @@ Thumbs.db
 # Editors
 .vscode/
 .idea/
+docs/BAO_CAO_RA_SOAT_EXCEL_VA_WEBAPP.md
+docs/KE_HOACH_RA_SOAT_BAO_MAT.md
+docs/reference/

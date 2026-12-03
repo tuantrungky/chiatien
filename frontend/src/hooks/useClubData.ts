@@ -151,12 +151,11 @@ export function useClubData(
 
       try {
         if (!isFullAccess) {
-          const includeSessions = accessScope === 'CALENDAR_EDITOR';
           const bundle = wasWriteJustFinished(1500)
             ? await trackWrite('Đang đồng bộ lại lịch mới nhất...', () =>
-                fetchScheduleBundle(activeMonth, { includeSessions })
+                fetchScheduleBundle(activeMonth, { includeSessions: true })
               )
-            : await fetchScheduleBundle(activeMonth, { includeSessions });
+            : await fetchScheduleBundle(activeMonth, { includeSessions: true });
           const now = Date.now();
           setScheduleBundle(bundle);
           setAllData(null);
@@ -249,12 +248,7 @@ export function useClubData(
     setActiveMonth,
     bootstrap: !isFullAccess ? scheduleBundle?.bootstrap ?? null : allData?.bootstrap ?? null,
     dashboard: !isFullAccess ? null : allData?.dashboard ?? null,
-    sessions:
-      accessScope === 'CALENDAR_EDITOR'
-        ? scheduleBundle?.sessions ?? []
-        : accessScope === 'SCHEDULE_ONLY'
-        ? []
-        : allData?.sessions ?? [],
+    sessions: !isFullAccess ? scheduleBundle?.sessions ?? [] : allData?.sessions ?? [],
     debts: !isFullAccess ? null : allData?.debts ?? null,
     schedule: !isFullAccess ? scheduleBundle?.schedule ?? null : allData?.schedule ?? null,
     monthlyBill: !isFullAccess ? null : allData?.monthlyBill ?? null,

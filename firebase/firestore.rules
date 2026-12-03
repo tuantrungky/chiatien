@@ -80,13 +80,20 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
-    // Buổi chơi, điểm danh, hóa đơn món trên Lịch: Editor & Admin đọc/tạo/sửa; chỉ Admin được xóa buổi & thao tác tài chính
+    // Buổi chơi, điểm danh, hóa đơn món trên Lịch: Thành viên xem được toàn bộ; Editor tạo/sửa; Admin được xóa
     match /sessions/{id} {
-      allow read, create, update: if isEditor();
+      allow read: if isClubMember();
+      allow create, update: if isEditor();
       allow delete: if isAdmin();
     }
-    match /attendance/{id} { allow read, write: if isEditor(); }
-    match /session_items/{id} { allow read, write: if isEditor(); }
+    match /attendance/{id} {
+      allow read: if isClubMember();
+      allow write: if isEditor();
+    }
+    match /session_items/{id} {
+      allow read: if isClubMember();
+      allow write: if isEditor();
+    }
 
     // Dữ liệu tài chính, công nợ, quỹ CLB: chỉ ADMIN mới có quyền đọc/ghi
     match /monthly_bills/{id} { allow read, write: if isAdmin(); }
